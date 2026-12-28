@@ -143,7 +143,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     let mut g = Divide::open()?;
     let size = [960., 540.];
     g.draw(size)?;
-    for k in [Key::Up, Key::Start, Key::Start, Key::Button(0)] {
+    for k in [Key::Up, Key::Start, Key::Up, Key::Start, Key::Start, Key::Button(0)] {
         g.tick(&key(k));
     }
     assert_eq!(g.page, Page::Gallery);
@@ -231,9 +231,46 @@ fn every_costume_motion_and_stage() -> Result<()> {
         assert!(!g.game.as_ref().unwrap().guide);
         g.tick(&key(Key::Down));
         g.tick(&key(Key::Start));
-        assert_eq!(g.page, Page::Select(0));
+        assert_eq!(g.page, Page::Duel);
     }
     assert_eq!(count, 4366);
+    // Both keyboard seats can change and lock on the same tick.
+    g.go(Page::Title);
+    g.front = 0;
+    g.tick(&key(Key::Down));
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Duel);
+    g.tick(&Input { keys: vec![(0, Key::Right), (1, Key::Left)], ..Default::default() });
+    assert_eq!(g.picks.map(|p| p.id), [1, 3]);
+    g.draw(size)?;
+    g.tick(&Input { keys: vec![(1, Key::Button(2)), (0, Key::Button(2))], ..Default::default() });
+    assert_eq!(g.game.as_ref().unwrap().mode, Mode::Versus);
+    g.tick(&key(Key::Back));
+    g.tick(&key(Key::Down));
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Options);
+    g.tick(&key(Key::Right));
+    g.tick(&key(Key::Down));
+    g.tick(&key(Key::Left));
+    g.tick(&key(Key::Down));
+    g.tick(&key(Key::Right));
+    g.draw(size)?;
+    g.tick(&key(Key::Back));
+    g.tick(&key(Key::Button(3)));
+    let f = g.game.as_ref().unwrap();
+    assert_eq!((f.goal, f.limit, f.skill), (1, 75 * 60, 8));
+    g.options = settings::Settings::default();
+    g.go(Page::Title);
+    g.front = 0;
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Select(0));
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Briefing);
+    g.draw(size)?;
+    for _ in 0..135 {
+        g.tick(&Input::default());
+    }
+    assert_eq!(g.page, Page::Battle);
     // A completed arcade run visits every other fighter exactly once, even for a boss pick.
     for hero in 0..COUNT {
         g.bout = 0;
@@ -242,10 +279,14 @@ fn every_costume_motion_and_stage() -> Result<()> {
         let mut seen = [false; COUNT];
         seen[hero] = true;
         for _ in 1..COUNT {
+            assert_eq!(g.page, Page::Briefing);
+            g.tick(&key(Key::Start));
             let opponent = g.picks[1].id;
             assert!(!seen[opponent]);
             seen[opponent] = true;
             let fight = g.game.as_mut().unwrap();
+            assert_eq!(fight.score[0], g.bout as u32 * 1234);
+            fight.score[0] += 1234;
             fight.wins = [2, 0];
             fight.phase = Phase::Result(60);
             g.tick(&key(Key::Start));
@@ -475,5 +516,103 @@ fn dummy_can_guard_at_either_height_and_keeps_setting_on_restart() {
         f.tick(&key(Key::Button(2)));
         assert_eq!(f.dummy, dummy);
         assert_eq!(f.players[1].hp, 100);
+    }
+}
+
+#[test]
+fn three_button_controls_and_four_button_alternative() {
+    use button::*;
+    let mut s = settings::Settings::default();
+    assert_eq!(s.buttons(1), 4);
+    assert_eq!(s.buttons(2), 1);
+    assert_eq!(s.buttons(4), 1);
+    assert_eq!(s.buttons(8), 2);
+    for (press, kind) in [
+        (5, Attack::Throw),
+        (12, Attack::Power),
+        (RIGHT | 10, Attack::Special),
+        (UP | 8, Attack::Leap),
+        (DOWN | 8, Attack::Sweep),
+    ] {
+        let mask = s.buttons(press);
+        assert_eq!(Attack::command(mask, mask, RIGHT), Some(kind));
+    }
+    s.change(4, 1);
+    for p in [1, 2, 4, 8, RIGHT | 8, DOWN | 4] {
+        assert_eq!(s.buttons(p), p);
+    }
+}
+
+#[test]
+fn tapped_jump_lands_and_held_direction_repeats() {
+    use button::*;
+    let mut f = close(Mode::Versus);
+    let mut peak = 0f32;
+    for n in 0..100 {
+        f.tick(&pads(if n == 0 { UP } else { 0 }, 0));
+        let p = f.players[0];
+        assert_eq!(p.pos.y, 0.);
+        if n == 23 {
+            assert!((p.height() - 1.85).abs() < 0.01);
+        }
+        if n >= 48 {
+            assert_eq!(p.action, Action::Idle);
+        }
+        if n > 23 {
+            assert!(p.height() <= peak);
+        }
+        peak = p.height();
+    }
+    let start = f.players[1].pos.x;
+    for _ in 0..51 {
+        f.tick(&pads(0, UP | RIGHT));
+    }
+    assert_eq!(f.players[1].action, Action::Jump);
+    assert!(f.players[1].pos.x > start + 1.);
+    assert_eq!(f.players[1].height(), 0.);
+    for _ in 0..9 {
+        f.tick(&pads(UP, 0));
+    }
+    f.tick(&pads(2, 0));
+    assert_eq!(f.players[0].action, Action::Attack(Attack::Leap));
+}
+
+#[test]
+fn crouch_ducks_a_punch_but_needs_a_low_guard_to_stop_a_sweep() {
+    use button::*;
+    let mut f = close(Mode::Versus);
+    for _ in 0..90 {
+        f.tick(&pads(DOWN, 0));
+    }
+    assert_eq!(f.players[0].action, Action::Crouch);
+    assert_eq!(f.players[0].pos.y, 0.);
+    assert_eq!(strike(1, DOWN), [100, 100]);
+    assert_eq!(strike(DOWN | 2, DOWN), [100, 84]);
+    assert_eq!(strike(DOWN | 2, DOWN | 4), [100, 100]);
+}
+
+#[test]
+fn round_settings_survive_restarts_and_untimed_play() {
+    let mut f = close(Mode::Versus);
+    assert_eq!(f.time, 60 * 60);
+    f.limit = 0;
+    f.time = 0;
+    f.goal = 3;
+    f.armor = true;
+    f.wide = true;
+    for _ in 0..3700 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.phase, Phase::Play);
+    for round in 1..=3 {
+        f.players[1].hp = 0;
+        assert_eq!(f.tick(&Input::default()), Event::Finish(0));
+        assert_eq!(f.finished(), round == 3);
+        for _ in 0..250 {
+            f.tick(&Input::default());
+        }
+        assert_eq!(f.wins, [round, 0]);
+        assert!(f.armor && f.wide);
+        assert_eq!(f.time, 0);
     }
 }

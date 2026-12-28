@@ -72,7 +72,7 @@ impl Cpu {
                     if gap > 1.73 {
                         forward
                     } else if r < 36 {
-                        UP
+                        SHOULDERS[0]
                     } else {
                         0
                     }
@@ -91,7 +91,7 @@ impl Cpu {
                                 back
                             }
                         }
-                        _ if r < 10 && m.width < 0.5 => UP,
+                        _ if r < 10 && m.width < 0.5 => SHOULDERS[0],
                         Level::Low if r < defense * 3 / 4 => DOWN | 4,
                         _ => 4,
                     }
@@ -124,7 +124,7 @@ impl Cpu {
                     match r {
                         0..=8 => forward,
                         9..=14 if me.pos.abs().max_element() < 10. => back,
-                        15..=20 => UP,
+                        15..=20 => SHOULDERS[0],
                         21..=26 => 4,
                         27..=38 => 1,
                         39..=47 => 2,

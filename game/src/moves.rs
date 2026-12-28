@@ -185,6 +185,8 @@ impl Action {
     pub fn slot(self, id: usize) -> u16 {
         match self {
             Self::Idle => 0,
+            Self::Crouch => 13,
+            Self::Jump => 21,
             Self::Step(true) => 1,
             Self::Step(false) => 2,
             Self::Dash(true) => 3,
@@ -221,6 +223,7 @@ impl Action {
                         * (f32::from(recovery) / f32::from(m.duration - m.startup - m.active + 1)).min(1.)
                 }
             }
+            Self::Jump => (t / 60.).min(seconds),
             Self::Hit(_) => once(21.),
             Self::Down | Self::Thrown => once(30.),
             Self::Rise | Self::Toss => once(23.),

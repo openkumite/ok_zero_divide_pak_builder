@@ -9,7 +9,7 @@ use glam::Vec2;
 use kumite_sdk::{Input, Key, button::*};
 use std::collections::VecDeque;
 
-pub const CLOCK: u16 = 30 * 60;
+pub const CLOCK: u16 = 60 * 60;
 const READY: u16 = 80;
 const GAP: f32 = 1.1;
 const EDGE: f32 = 11.7;
@@ -71,8 +71,13 @@ pub struct Fight {
     pub mode: Mode,
     pub players: [Player; 2],
     pub wins: [u8; 2],
+    pub score: [u32; 2],
     pub phase: Phase,
     pub time: u16,
+    pub limit: u16,
+    pub goal: u8,
+    pub armor: bool,
+    pub wide: bool,
     pub paused: bool,
     pub impact: Option<Impact>,
     pub round: u16,
@@ -113,15 +118,17 @@ fn contact(a: Player, b: Player) -> Option<(Attack, Move, Response)> {
         return None;
     }
     let low = m.level == Level::Low;
-    let crouching =
-        matches!(b.action, Action::Block(true) | Action::Guarded(true) | Action::Attack(Attack::Low | Attack::Sweep));
+    let crouching = matches!(
+        b.action,
+        Action::Crouch | Action::Block(true) | Action::Guarded(true) | Action::Attack(Attack::Low | Attack::Sweep)
+    );
     let airborne = b.height() > 0.22;
     match b.action {
         Action::Down | Action::Thrown | Action::Rise | Action::Catch | Action::Climb | Action::Fall => return None,
         Action::Hang if !low => return None,
         _ => {}
     }
-    if (m.level == Level::High && crouching) || (low && airborne) {
+    if b.height() > a.height() + 1.35 || (m.level == Level::High && crouching) || (low && airborne) {
         return None;
     }
     let response = if m.level == Level::Grab {
@@ -149,7 +156,12 @@ impl Fight {
             players: [Player::new(ids[0], -1.23), Player::new(ids[1], 1.23)],
             phase: if mode == Mode::Practice { Phase::Play } else { Phase::Ready(READY) },
             wins: [0; 2],
+            score: [0; 2],
             time: CLOCK,
+            limit: CLOCK,
+            goal: 2,
+            armor: false,
+            wide: false,
             paused: false,
             previous: [0; 2],
             freeze: 0,
@@ -190,7 +202,7 @@ impl Fight {
         (a != b).then_some(usize::from(a < b))
     }
     pub fn finished(&self) -> bool {
-        self.wins.contains(&2)
+        self.wins.contains(&self.goal)
     }
     fn space(&mut self) {
         let axis = self.axis();
@@ -267,7 +279,9 @@ impl Fight {
                 ((u16::from(m.damage) * u16::from(11 - combo.min(4)) / 10) as u8).max(1)
             };
             let target = &mut self.players[j];
-            let damage = target.absorb(m.level, damage);
+            let damage = if self.armor { target.absorb(m.level, damage) } else { damage };
+            let points = u32::from(damage.min(target.hp)) * 100 * u32::from(combo);
+            self.score[i] = self.score[i].saturating_add(points);
             target.hp = target.hp.saturating_sub(damage).max(u8::from(self.mode == Mode::Practice));
             let stun = match kind {
                 Attack::Strike | Attack::Lunge | Attack::Low => 22,
@@ -313,9 +327,15 @@ impl Fight {
     fn restart(&mut self, next_round: bool) {
         let mut next = Self::new(self.mode, self.players.map(|p| p.fighter));
         next.skill = self.skill;
+        next.limit = self.limit;
+        next.time = self.limit;
+        next.goal = self.goal;
+        next.armor = self.armor;
+        next.wide = self.wide;
         next.dummy = self.dummy;
         if next_round {
             next.wins = self.wins;
+            next.score = self.score;
             next.round = self.round.saturating_add(1);
             next.seed = self.seed;
         }
@@ -437,10 +457,13 @@ impl Fight {
                 self.players[1].armor = [crate::player::ARMOR; 3];
             }
         } else {
-            self.time = self.time.saturating_sub(1);
-            if self.time == 0 || self.players.iter().any(|p| p.hp == 0) {
+            if self.limit != 0 {
+                self.time = self.time.saturating_sub(1);
+            }
+            if (self.limit != 0 && self.time == 0) || self.players.iter().any(|p| p.hp == 0) {
                 self.phase = Phase::Result(0);
                 for p in &mut self.players {
+                    p.air = 0;
                     if p.hp > 0 {
                         if !p.confirmed || !matches!(p.action, Action::Attack(_) | Action::Toss) {
                             p.start(Action::Idle);
@@ -451,6 +474,7 @@ impl Fight {
                 }
                 if let Some(i) = self.winner() {
                     self.wins[i] += 1;
+                    self.score[i] = self.score[i].saturating_add(1000 + u32::from(self.time / 60) * 50);
                     return Event::Finish(i);
                 }
             }

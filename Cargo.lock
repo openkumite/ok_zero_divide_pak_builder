@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ok_zero_divide_pak_builder"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "zd_pak"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "glam",

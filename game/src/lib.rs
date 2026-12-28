@@ -4,6 +4,7 @@ mod fight;
 mod model;
 mod moves;
 mod player;
+mod settings;
 mod ui;
 mod view;
 
@@ -17,6 +18,8 @@ const NAMES: [&str; 11] = ["ZERO", "TAU", "WILD3", "IO", "EOS", "CYGNUS", "DRACO
 const COUNT: usize = NAMES.len();
 const STAGES: usize = 10;
 const MENU: [&str; 5] = ["ARCADE", "VS CPU", "VS PLAYER", "PRACTICE", "MOTION GALLERY"];
+const FRONT: [&str; 4] = ["1 PLAYER", "VERSUS", "OPTIONS", "EXTRAS"];
+const EXTRAS: [usize; 3] = [1, 3, 4];
 const MODES: [Mode; 4] = [Mode::Arcade, Mode::Solo, Mode::Versus, Mode::Practice];
 
 #[derive(Deserialize)]
@@ -91,6 +94,9 @@ const DEFAULTS: [Pick; 2] = [Pick { id: 0, costume: 0 }, Pick { id: 4, costume: 
 enum Page {
     Title,
     Mode,
+    Options,
+    Duel,
+    Briefing,
     Select(usize),
     Arena,
     Battle,
@@ -102,10 +108,16 @@ struct Divide {
     data: Catalog,
     view: view::View,
     page: Page,
+    options: settings::Settings,
     cursor: usize,
+    front: usize,
+    extra: usize,
+    option: usize,
+    locked: [bool; 2],
     picks: [Pick; 2],
     arena: usize,
     bout: usize,
+    arcade_score: u32,
     exhibition: usize,
     clock: u32,
     game: Option<Fight>,
@@ -137,10 +149,16 @@ impl Divide {
             data,
             view: Default::default(),
             page: Page::Title,
+            options: settings::Settings::default(),
             cursor: 0,
+            front: 0,
+            extra: 0,
+            option: 0,
+            locked: [false; 2],
             picks: DEFAULTS,
             arena: 0,
             bout: 0,
+            arcade_score: 0,
             exhibition: 0,
             clock: 0,
             game: None,
@@ -154,7 +172,7 @@ impl Divide {
     }
     fn music(&mut self) {
         let n = match self.page {
-            Page::Title | Page::Mode => 1,
+            Page::Title | Page::Mode | Page::Options => 1,
             Page::Battle | Page::Gallery => 5 + self.arena,
             Page::Clear => 3,
             _ => 2,
@@ -163,7 +181,7 @@ impl Divide {
             return;
         }
         self.track = Some(n);
-        let file = self.data.music.get(n).map(|m| format!("assets/{}", m.file));
+        let file = self.data.music.get(n).filter(|_| self.options.music).map(|m| format!("assets/{}", m.file));
         sdk::music_file(file.as_deref().map(|path| MusicFile {
             path,
             gain: 0.37,
@@ -176,9 +194,10 @@ impl Divide {
         self.page = page;
         self.clock = 0;
         self.pause_choice = 0;
-        if page != Page::Battle {
+        if !matches!(page, Page::Battle | Page::Briefing) {
             self.game = None;
-            sdk::share_keyboard(false);
+            self.locked = [false; 2];
+            sdk::share_keyboard(page == Page::Duel);
             sdk::duck(false);
         }
         sdk::release_keys();
@@ -195,12 +214,28 @@ impl Divide {
             self.picks[1].costume ^= 1;
         }
         let mut game = Fight::new(mode, self.picks.map(|p| p.id));
+        let base = if mode == Mode::Arcade { self.bout as isize } else { 4 };
+        game.skill = (base + [-3, 0, 4][self.options.difficulty]).clamp(0, 9) as u8;
+        game.goal = self.options.goal;
+        game.limit = self.options.seconds * 60;
+        game.time = game.limit;
+        game.armor = self.options.armor;
+        game.wide = self.options.wide;
         if mode == Mode::Arcade {
-            game.skill = self.bout.min(9) as u8;
+            if self.bout == 0 {
+                self.arcade_score = 0;
+            }
+            game.score[0] = self.arcade_score;
         }
         self.game = Some(game);
+        self.cursor = match mode {
+            Mode::Arcade => 0,
+            Mode::Solo | Mode::Demo => 1,
+            Mode::Versus => 2,
+            Mode::Practice => 3,
+        };
         sdk::share_keyboard(mode == Mode::Versus);
-        self.go(Page::Battle);
+        self.go(if mode == Mode::Arcade { Page::Briefing } else { Page::Battle });
     }
     fn quick(&mut self, demo: bool) {
         self.cursor = 1;
@@ -243,7 +278,8 @@ impl Divide {
                     match self.pause_choice {
                         1 => {
                             self.bout = 0;
-                            self.go(Page::Select(0));
+                            let destination = if g.mode == Mode::Versus { Page::Duel } else { Page::Select(0) };
+                            self.go(destination);
                         }
                         2 => self.go(Page::Title),
                         _ => {
@@ -258,7 +294,9 @@ impl Divide {
             }
         }
         let paused = g.paused;
-        let event = g.tick(input);
+        let mut mapped = input.clone();
+        mapped.pads = mapped.pads.map(|p| self.options.buttons(p));
+        let event = g.tick(&mapped);
         if paused != g.paused {
             self.pause_choice = 0;
             sdk::duck(g.paused);
@@ -277,7 +315,8 @@ impl Divide {
             Event::Leave => self.go(Page::Title),
             Event::Continue => {
                 let mode = g.mode;
-                if mode == Mode::Arcade && g.wins[0] == 2 {
+                if mode == Mode::Arcade && g.wins[0] == g.goal {
+                    self.arcade_score = g.score[0];
                     self.bout += 1;
                     if self.bout == COUNT - 1 {
                         self.go(Page::Clear);
@@ -288,6 +327,47 @@ impl Divide {
             }
         }
     }
+    fn choose(&mut self, mode: usize) {
+        self.cursor = mode;
+        self.bout = 0;
+        self.picks = DEFAULTS;
+        self.arena = 0;
+        self.go(if mode == 2 { Page::Duel } else { Page::Select(0) });
+    }
+
+    fn duel(&mut self, input: &Input) {
+        for &(side, key) in &input.keys {
+            let side = usize::from(side);
+            if side > 1 {
+                continue;
+            }
+            if key == Key::Back {
+                if self.locked.contains(&true) {
+                    self.locked = [false; 2];
+                } else {
+                    self.go(Page::Title);
+                }
+                return;
+            }
+            if self.locked[side] {
+                continue;
+            }
+            let p = &mut self.picks[side];
+            match key {
+                Key::Left => p.id = cycle(p.id, -1, COUNT),
+                Key::Right => p.id = cycle(p.id, 1, COUNT),
+                Key::Up | Key::Down | Key::Button(0 | 1) => p.costume ^= 1,
+                Key::Button(2 | 3) | Key::Start => self.locked[side] = true,
+                _ => {}
+            }
+            play(if self.locked[side] { 15 } else { 13 }, 0.32);
+        }
+        if self.locked == [true; 2] {
+            self.arena = self.picks[0].id % STAGES;
+            self.start(Mode::Versus);
+        }
+    }
+
     fn menu(&mut self, key: Key) {
         let by = if matches!(key, Key::Up | Key::Left | Key::Button(0)) { -1 } else { 1 };
         let confirm = matches!(key, Key::Start | Key::Button(2 | 3));
@@ -296,36 +376,66 @@ impl Divide {
             play(if confirm { 15 } else { 13 }, 0.32);
         }
         match self.page {
-            Page::Title => match key {
-                Key::Button(2 | 3) => self.quick(key == Key::Button(2)),
-                Key::Back => sdk::exit(""),
-                _ => {
-                    self.cursor = match key {
-                        Key::Up | Key::Left => MENU.len() - 1,
-                        Key::Down | Key::Right => 1,
-                        _ => 0,
-                    };
-                    self.go(Page::Mode);
+            Page::Title => {
+                self.clock = 0;
+                match key {
+                    Key::Back => sdk::exit(""),
+                    Key::Up | Key::Down | Key::Left | Key::Right => self.front = cycle(self.front, by, FRONT.len()),
+                    Key::Button(3) => self.quick(false),
+                    Key::Button(1) => self.quick(true),
+                    Key::Button(4..) => {}
+                    Key::Start | Key::Button(0 | 2) => match self.front {
+                        0 => self.choose(0),
+                        1 => self.choose(2),
+                        2 => {
+                            self.option = 0;
+                            self.go(Page::Options);
+                        }
+                        _ => {
+                            self.extra = 0;
+                            self.go(Page::Mode);
+                        }
+                    },
                 }
-            },
+            }
             Page::Mode => match key {
-                Key::Left | Key::Right | Key::Up | Key::Down => self.cursor = cycle(self.cursor, by, MENU.len()),
+                Key::Left | Key::Right | Key::Up | Key::Down => self.extra = cycle(self.extra, by, EXTRAS.len()),
                 Key::Back => self.go(Page::Title),
-                _ if confirm => {
-                    self.bout = 0;
-                    self.picks = DEFAULTS;
-                    self.arena = 0;
-                    self.go(Page::Select(0));
+                _ if confirm => self.choose(EXTRAS[self.extra]),
+                _ => {}
+            },
+            Page::Options => match key {
+                Key::Up | Key::Down => self.option = cycle(self.option, by, settings::ITEMS.len()),
+                Key::Back => self.go(Page::Title),
+                _ if confirm && self.option + 1 == settings::ITEMS.len() => self.go(Page::Title),
+                _ if confirm || matches!(key, Key::Left | Key::Right) => {
+                    self.options.change(self.option, by);
+                    if self.option == 6 {
+                        self.track = None;
+                    }
                 }
                 _ => {}
             },
+            Page::Briefing => {
+                if back {
+                    self.choose(self.cursor);
+                } else if confirm {
+                    self.go(Page::Battle);
+                }
+            }
+            Page::Duel => {}
             Page::Select(side) => {
                 let p = &mut self.picks[side];
                 match key {
                     Key::Left | Key::Right => p.id = cycle(p.id, by, COUNT),
-                    Key::Up | Key::Down => p.id = if p.id < 6 { (p.id + 6).min(COUNT - 1) } else { p.id - 6 },
-                    Key::Button(0 | 1) => p.costume ^= 1,
-                    _ if back => self.go(if side == 1 { Page::Select(0) } else { Page::Mode }),
+                    Key::Up | Key::Down | Key::Button(0 | 1) => p.costume ^= 1,
+                    _ if back => self.go(if side == 1 {
+                        Page::Select(0)
+                    } else if self.cursor == 0 {
+                        Page::Title
+                    } else {
+                        Page::Mode
+                    }),
                     _ if confirm => {
                         if self.cursor == MENU.len() - 1 {
                             self.clip = 0;
@@ -371,6 +481,9 @@ impl Divide {
     fn tick(&mut self, input: &Input) {
         if self.page == Page::Battle {
             self.battle(input);
+        } else if self.page == Page::Duel {
+            self.clock = self.clock.wrapping_add(1);
+            self.duel(input);
         } else {
             if self.page == Page::Gallery {
                 let held = |b| f32::from(u8::from(input.pads.iter().any(|p| p & b != 0)));
@@ -385,6 +498,8 @@ impl Divide {
             }
             if let Some(&(_, key)) = input.keys.first() {
                 self.menu(key);
+            } else if self.page == Page::Briefing && self.clock >= 135 {
+                self.go(Page::Battle);
             } else if self.page == Page::Title && self.clock >= 900 {
                 self.quick(true);
             }
@@ -397,7 +512,12 @@ impl Divide {
         let mut camera = None;
         let t = self.clock as f32;
         match self.page {
-            Page::Title | Page::Mode => sdk::scene::show(None),
+            Page::Title | Page::Mode | Page::Options => sdk::scene::show(None),
+            Page::Briefing | Page::Duel => {
+                let arena = if self.page == Page::Duel { 1 } else { self.arena };
+                self.view.lineup(&self.data, self.picks, arena, self.clock, aspect, true)?
+            }
+
             Page::Battle => {
                 let g = self.game.as_ref().context("Missing fight")?;
                 camera = Some(self.view.battle(&self.data, self.picks, self.arena, g, aspect)?);
@@ -406,15 +526,7 @@ impl Divide {
                 self.view.preview(&self.data, self.arena, None, 0, self.clock, [t * 0.004, 17., 0.])?;
             }
             Page::Select(side) => {
-                let d = 5.98f32.max(7.8 / aspect);
-                self.view.preview(
-                    &self.data,
-                    0,
-                    Some(self.picks[side]),
-                    0,
-                    self.clock,
-                    [1.84 + 0.28 * (t * 0.014).sin(), d, -0.16 * d * aspect.min(1.85)],
-                )?;
+                self.view.lineup(&self.data, [self.picks[side], self.picks[1 - side]], 1, self.clock, aspect, false)?;
             }
             Page::Gallery | Page::Clear => {
                 let (clip, cam) = if self.page == Page::Gallery {

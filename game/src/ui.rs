@@ -82,61 +82,163 @@ impl Canvas {
             }
         }
     }
+    fn option_line(&mut self, y: f32, text: &str, on: bool, clock: u32) {
+        let accent = if on { WHITE } else { [134, 163, 204, 255] };
+        if on {
+            let delta = 4. * (clock as f32 * 0.10).sin();
+            self.ribbon([349., y - 16., 253., 32.], 8., [17, 60, 102, 233]);
+            self.text(373. + delta, y, 18., ">", CYAN, Align::Center);
+            self.text(587. - delta, y, 18., "<", CYAN, Align::Center);
+        }
+        self.center(y + 2., 22., text, DARK);
+        self.center(y, 22., text, accent);
+    }
     fn title(&mut self, g: &Divide) {
         self.rect(self.screen(), DARK);
         self.image(2, self.screen());
-        self.rect(self.screen(), [0, 9, 23, 116]);
+        self.rect(self.screen(), [0, 6, 18, 94]);
+        if g.page == Page::Options {
+            self.center(55., 32., "OPTIONS", WHITE);
+            self.rect([217., 90., 526., 346.], [2, 12, 31, 205]);
+            for (i, name) in crate::settings::ITEMS.iter().enumerate() {
+                let y = 116. + i as f32 * 42.;
+                let on = g.option == i;
+                if on {
+                    self.ribbon([225., y - 18., 500., 36.], 9., [18, 64, 108, 251]);
+                    self.ribbon([225., y - 18., 4., 36.], 9., CYAN);
+                }
+                self.text(257., y, 19., *name, if on { WHITE } else { FAINT }, Align::Left);
+                let val = g.options.value(i);
+                if !val.is_empty() {
+                    self.text(
+                        695.,
+                        y,
+                        19.,
+                        if on { format!("<  {val}  >") } else { val },
+                        if on { GOLD } else { CYAN },
+                        Align::Right,
+                    );
+                }
+            }
+            self.center(481., 16., "Up / Down   Select      Left / Right   Change      Esc   Done", WHITE);
+            return;
+        }
+        self.image(1, [254., -5., 452., 311.]);
+        self.rect([328., 304., 304., 158.], [2, 9, 23, 186]);
         if g.page == Page::Title {
-            self.image(1, [237., 62., 486., 334.]);
-            let pulse = ((g.clock as f32 * 0.066).sin() * 30.) as i16;
-            self.ribbon([342., 412., 276., 44.], 12., [255, (193 + pulse) as u8, 66, 255]);
-            self.center(434., 23., "PRESS START", DARK);
-            self.center(500., 15., "ENTER   Menu       J   Demo       K   Quick fight", WHITE);
+            for (i, item) in crate::FRONT.iter().enumerate() {
+                self.option_line(327. + i as f32 * 37., item, g.front == i, g.clock);
+            }
+            self.center(500., 15., "Enter   Select        I   Demo        K   Quick fight", WHITE);
         } else {
-            self.image(1, [74., 139., 376., 259.]);
-            self.text(543., 108., 17., "SELECT MODE", CYAN, Align::Left);
-            self.choices(540., 143., &MENU, g.cursor);
-            self.footer("Arrows   Move       Enter   Confirm       Esc   Back");
+            for (i, &mode) in crate::EXTRAS.iter().enumerate() {
+                self.option_line(345. + i as f32 * 39., MENU[mode], g.extra == i, g.clock);
+            }
+            self.center(500., 15., "Enter   Select        Esc   Back", FAINT);
         }
     }
     fn select(&mut self, g: &Divide, side: usize) {
-        let p = g.picks[side];
-        let who = if side == 0 {
-            "PLAYER 1"
-        } else if g.cursor == 2 {
-            "PLAYER 2"
+        let duel = g.page == Page::Duel;
+        let briefing = g.page == Page::Briefing;
+        self.header(
+            if briefing { "NEXT MATCH" } else { "SELECT FIGHTER" },
+            if briefing { format!("ARCADE    {:02} / 10", g.bout + 1) } else { MENU[g.cursor].to_string() },
+        );
+        if duel || briefing {
+            for (i, p) in g.picks.iter().enumerate() {
+                let x = if i == 0 { 209. } else { 751. };
+                let color = if i == 0 { CYAN } else { GOLD };
+                self.ribbon([x - 131., 325., 254., 42.], 8., NAVY);
+                let tag = if briefing && i == 1 {
+                    "CPU"
+                } else if i == 0 {
+                    "P1"
+                } else {
+                    "P2"
+                };
+                let suffix = if g.locked[i] { "  OK".into() } else { format!("  0{}", p.costume + 1) };
+                self.text(x, 346., 22., format!("{tag}  {}{suffix}", NAMES[p.id]), color, Align::Center);
+            }
+            self.ribbon([430., 188., 89., 59.], 11., NAVY);
+            self.center(217., 38., "VS", WHITE);
         } else {
-            "CPU"
-        };
-        self.header("SELECT FIGHTER", MENU[g.cursor]);
-        self.rect([405., 100., 532., 352.], NAVY);
-        self.text(426., 133., 20., who, CYAN, Align::Left);
-        self.text(911., 133., 18., format!("COSTUME 0{}", p.costume + 1), FAINT, Align::Right);
+            let p = g.picks[side];
+            let tag = if side == 1 { "CPU" } else { "P1" };
+            self.ribbon([309., 326., 332., 42.], 8., NAVY);
+            self.center(347., 21., format!("{tag}   {}    SUIT 0{}", NAMES[p.id], p.costume + 1), CYAN);
+        }
+        if briefing {
+            self.rect([155., 391., 650., 76.], NAVY);
+            for k in 0..10 {
+                let x = 178. + 61. * k as f32;
+                let color = if k == g.bout {
+                    GOLD
+                } else if k < g.bout {
+                    CYAN
+                } else {
+                    FAINT
+                };
+                self.ribbon([x, 411., 48., 6.], 2., color);
+                self.text(x + 24., 439., 17., format!("{:02}", k + 1), color, Align::Center);
+            }
+            self.footer("Enter   Start match       Esc   Choose another fighter");
+            return;
+        }
+        self.rect([25., 380., 910., 102.], NAVY);
         for (i, name) in NAMES.iter().enumerate() {
-            let x = 426. + 82. * (i % 6) as f32;
-            let y = 164. + 105. * (i / 6) as f32;
-            let on = i == p.id;
-            self.rect([x, y, 78., 100.], if on { GOLD } else { [28, 47, 69, 255] });
-            self.rect([x + 3., y + 3., 72., 72.], if on { [114, 85, 43, 255] } else { DARK });
-            self.image(11 + i as u32, [x - 4., y + 5., 86., 70.]);
-            self.text(x + 39., y + 86., 16., *name, if on { DARK } else { WHITE }, Align::Center);
+            let x = 39. + 81. * i as f32;
+            let a = g.picks[side].id == i;
+            let b = duel && g.picks[1].id == i;
+            self.rect(
+                [x, 388., 73., 86.],
+                if a {
+                    CYAN
+                } else if b {
+                    GOLD
+                } else {
+                    [41, 67, 95, 255]
+                },
+            );
+            self.rect([x + 3., 391., 67., 59.], if i >= 8 { [71, 97, 128, 255] } else { DARK });
+            self.image(11 + i as u32, [x + 1., 391., 71., 58.]);
+            if a && b {
+                self.rect([x, 449., 73., 25.], GOLD);
+            }
+            self.text(x + 36., 462., 14., *name, if a || b { DARK } else { WHITE }, Align::Center);
         }
-        self.text(426., 410., 30., NAMES[p.id], GOLD, Align::Left);
-        if side == 1 {
-            self.text(910., 410., 17., format!("P1   {}", NAMES[g.picks[0].id]), WHITE, Align::Right);
-        }
-        self.footer("Arrows   Move      U / I   Costume      Enter   Confirm      Esc   Back");
+        self.footer(if duel {
+            "P1   A / D   V to lock      P2   Left / Right   Period to lock      Esc   Back"
+        } else {
+            "Left / Right   Fighter     Up / Down   Costume     Enter   Confirm     Esc   Back"
+        });
     }
-    fn guide(&mut self, f: &Fight) {
+    fn guide(&mut self, f: &Fight, classic: bool) {
         let id = f.players[0].fighter;
         self.rect([67., 32., 826., 476.], NAVY);
         self.ribbon([67., 32., 814., 42.], 12., CYAN);
         self.text(98., 53., 21., format!("{}    /    MOVE LIST", NAMES[id]), DARK, Align::Left);
         self.text(864., 53., 16., "P1    PAD  1 / 2 / 3 / 4", DARK, Align::Right);
-        let inputs = [
-            "1", "2", "4", "DOWN + 2", "DOWN + 1", "FWD + 1", "FWD + 2", "BACK + 1", "BACK + 2", "FWD + 4", "UP + 2",
-            "3 + 1",
-        ];
+        let inputs = if classic {
+            [
+                "3",
+                "4",
+                "3 + 4",
+                "DOWN + 4",
+                "DOWN + 3",
+                "FWD + 3",
+                "FWD + 4",
+                "BACK + 3",
+                "BACK + 4",
+                "FWD + 3+4",
+                "UP + 4",
+                "1 + 3",
+            ]
+        } else {
+            [
+                "1", "2", "4", "DOWN + 2", "DOWN + 1", "FWD + 1", "FWD + 2", "BACK + 1", "BACK + 2", "FWD + 4",
+                "UP + 2", "3 + 1",
+            ]
+        };
         for (i, attack) in Attack::ALL.into_iter().enumerate() {
             let col = if i < 6 { 93. } else { 489. };
             let y = 132. + 35. * (i % 6) as f32;
@@ -163,8 +265,13 @@ impl Canvas {
             "Solo keyboard     1  U      2  I      3  J      4  K"
         };
         self.center(365., 16., keys, CYAN);
-        self.center(396., 16., "Double-tap to dash. Hold 3 to guard or Down + 3 to guard low.", WHITE);
-        self.center(422., 16., "On hit, try 1, 2, 4. Use 3 + 1 to throw or break a throw.", WHITE);
+        if classic {
+            self.center(396., 16., "1  Guard     2 or 3  Punch     4  Kick     Up  Jump     Down  Crouch", WHITE);
+            self.center(422., 16., "On hit try 3, 4, 3+4. Use 1 + 3 to throw or break a throw.", WHITE);
+        } else {
+            self.center(396., 16., "Double-tap to dash. Hold 3 to guard or Down + 3 to guard low.", WHITE);
+            self.center(422., 16., "On hit, try 1, 2, 4. Use 3 + 1 to throw or break a throw.", WHITE);
+        }
         self.center(468., 16., "Enter   Return to pause menu", GOLD);
     }
     fn hud(&mut self, g: &Divide, f: &Fight) {
@@ -200,18 +307,23 @@ impl Canvas {
             let edge = if left { x + 4. } else { x + 365. };
             let align = if left { Align::Left } else { Align::Right };
             self.text(edge, 58., 20., NAMES[p.fighter], WHITE, align);
-            for k in 0..2 {
-                let x = if left { x + 334. + k as f32 * 16. } else { x + 8. + k as f32 * 16. };
+            for k in 0..f.goal {
+                let x = if left { x + 350. - k as f32 * 16. } else { x + 8. + k as f32 * 16. };
                 self.ribbon([x, 52., 11., 11.], dir * 3., if k < f.wins[i] { color } else { [70, 83, 101, 255] });
             }
-            for (zone, n) in p.armor.into_iter().enumerate() {
-                let x = x + 118. + zone as f32 * 48.;
-                self.text(x, 58., 13., ["H", "M", "L"][zone], FAINT, Align::Left);
-                self.rect([x + 10., 55., 27., 6.], [105, 51, 54, 255]);
-                self.rect(
-                    [x + 10., 55., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 6.],
-                    if n <= 10 { [255, 120, 67, 255] } else { color },
-                );
+            if !f.armor && f.mode != Mode::Practice {
+                self.text(x + 184., 58., 17., format!("{:07}", f.score[i]), color, Align::Center);
+            }
+            if f.armor {
+                for (zone, n) in p.armor.into_iter().enumerate() {
+                    let x = x + 118. + zone as f32 * 48.;
+                    self.text(x, 58., 13., ["H", "M", "L"][zone], FAINT, Align::Left);
+                    self.rect([x + 10., 55., 27., 6.], [105, 51, 54, 255]);
+                    self.rect(
+                        [x + 10., 55., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 6.],
+                        if n <= 10 { [255, 120, 67, 255] } else { color },
+                    );
+                }
             }
             let mut label = String::new();
             if let Some((side, response, damage, _)) = f.feedback
@@ -245,14 +357,18 @@ impl Canvas {
             }
         }
         self.rect([428., 13., 104., 68.], NAVY);
-        let time = if f.mode == Mode::Practice { "--".to_owned() } else { format!("{:02}", f.time.div_ceil(60)) };
-        self.center(37., 35., time, if f.time <= 600 { GOLD } else { WHITE });
+        let time = if f.mode == Mode::Practice || f.limit == 0 {
+            "--".to_owned()
+        } else {
+            format!("{:02}", f.time.div_ceil(60))
+        };
+        self.center(37., 35., time, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
         self.center(67., 13., format!("ROUND {}", f.round), FAINT);
         self.y = margin;
         if f.paused {
             self.rect(self.screen(), [3, 6, 15, 165]);
             if f.guide {
-                self.guide(f);
+                self.guide(f, g.options.classic);
                 return;
             }
             self.center(144., 30., "PAUSED", WHITE);
@@ -280,7 +396,7 @@ impl Canvas {
                 } else if n < 45 {
                     if f.ring_out {
                         "RING OUT"
-                    } else if f.time == 0 {
+                    } else if f.time == 0 && f.limit != 0 {
                         "TIME UP"
                     } else {
                         "K.O."
@@ -292,7 +408,7 @@ impl Canvas {
                 self.ribbon([293., 210., 360., 65.], 14., NAVY);
                 self.center(242., 36., label, GOLD);
                 if f.finished() && n >= 45 && f.mode != Mode::Demo {
-                    self.footer(if f.mode == Mode::Arcade && f.wins[0] == 2 {
+                    self.footer(if f.mode == Mode::Arcade && f.wins[0] == f.goal {
                         "Enter   Advance       I   Replay"
                     } else {
                         "Enter   Rematch       I   Replay       Esc   Title"
@@ -311,8 +427,8 @@ impl Canvas {
                     format!("PRACTICE   /   {}", ["STAND", "GUARD", "LOW GUARD"][f.dummy])
                 }
             }
-            Mode::Versus => "VS PLAYER".into(),
-            Mode::Solo => "VS CPU".into(),
+            Mode::Versus => return,
+            Mode::Solo => return,
             Mode::Demo => "DEMO    Enter to play".into(),
         };
         if !(matches!(f.phase,Phase::Result(n) if n>=45) && f.finished() && f.mode != Mode::Demo) {
@@ -361,7 +477,8 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> 
     let scale = (w / 960.).min(h / 540.).max(0.01);
     let mut s = Canvas { scale, x: (w - 960. * scale) * 0.5, y: (h - 540. * scale) * 0.5, list: vec![] };
     match g.page {
-        Page::Title | Page::Mode => s.title(g),
+        Page::Title | Page::Mode | Page::Options => s.title(g),
+        Page::Duel | Page::Briefing => s.select(g, 0),
         Page::Select(i) => s.select(g, i),
         Page::Battle => {
             if let Some(f) = &g.game {
@@ -390,7 +507,7 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> 
         }
         Page::Clear => {
             s.header("ARCADE CLEAR", format!("{}    10 / 10", NAMES[g.picks[0].id]));
-            s.footer("Enter   Return to title");
+            s.footer(format!("SCORE   {:07}         Enter   Return to title", g.arcade_score));
         }
     }
     s.list

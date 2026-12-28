@@ -31,65 +31,73 @@ Add `--without zd/music` to make a 104 MB pak that retains sound effects and voi
 Allow extra space beside the destination for work files and archive extraction. A failed
 conversion leaves the previous finished pak intact.
 
+## Start a game
+
+Use Up / Down on the title screen and press **Enter** or **J** to select. Esc goes back.
+**K** starts a quick fight and **I** runs a demo. Enter during a demo takes over the first fighter.
+
+- **1 Player** starts Arcade. Choose a fighter with Left / Right, change costume with
+  Up / Down and confirm with Enter. Enter also skips the match preview. Fight all ten
+  opponents and press Enter after each match to advance or retry. Your score carries
+  forward after wins.
+- **Versus** lets both players pick at once. On a shared keyboard P1 uses A / D and
+  V to lock in. P2 uses Left / Right and the period key to lock in. Esc unlocks the
+  picks. The match starts once both players confirm, using P1's home arena.
+- **Options** sets CPU level, rounds to win, time limit, camera, controls, armor damage
+  and music. Use Left / Right to change a setting. Settings last for the session.
+  The defaults are normal difficulty, first to two rounds, 60 seconds, normal camera,
+  three-button controls, armor damage off and music on.
+- **Extras** includes VS CPU, Practice and Motion Gallery. VS CPU and Practice let you
+  select both fighters and the arena. Practice shows startup frames and damage. Pause
+  and press I to change the dummy's guard. The dummy recovers health and armor after
+  two seconds without a hit. Practice has no timer or ring outs. In Motion Gallery
+  use the arrows to orbit or zoom, U / I to change motion, J to pause and K to change arena.
+
 ## Controls
 
-Press **Enter** at the title for the mode menu, **K** for a quick CPU fight or **J** for a demo.
-Press Enter during the demo to take over. Each new demo changes opponents and arena.
-Use arrows to select, U or I to switch costumes,
-Enter to confirm and Esc to go back. Identical picks use different costumes in a match.
+OpenKumite pad buttons 1 through 4 correspond to U, I, J and K on a solo keyboard.
+In Versus, P1 uses WASD with F, G, V and B. P2 uses the arrows with semicolon, quote,
+period and slash. The three-button layout has two punch buttons. The four-button
+layout keeps the previous separate heavy attack.
 
-| Action | Solo keyboard | Pad |
+| Action | Three-button keyboard | Four-button keyboard |
 | --- | --- | --- |
 | Approach or retreat | Left / Right | Left / Right |
-| Circle | Up / Down | Up / Down |
+| Jump or crouch | Up / Down | Up / Down |
 | Dash or backdash | Double-tap Left / Right | Double-tap Left / Right |
-| Jab | U | 1 |
-| Kick | I | 2 |
-| Heavy | K | 4 |
-| Low strike / sweep | Down + U / I | Down + 1 / 2 |
-| Lunge / drive | Forward + U / I | Forward + 1 / 2 |
-| Hook / roundhouse | Back + U / I | Back + 1 / 2 |
-| Finisher | Forward + K | Forward + 4 |
-| Jump kick | Up + I | Up + 2 |
-| Throw or break a throw | J + U | 3 + 1 |
-| Guard / guard low | J / Down + J | 3 / Down + 3 |
-| Quick rise | Tap J on landing | Tap 3 on landing |
-| Climb from the edge | Hold J | Hold 3 |
-| Pause or confirm | Enter | Start |
-| Move list while paused | U | 1 |
-| Change dummy guard while paused in Practice | I | 2 |
-| Restart while paused | J | 3 |
-| Replay after a match | I | 2 |
-| Return to title during a fight | Esc | Back |
+| Punch | J or I | U |
+| Kick | K | I |
+| Heavy | J + K | K |
+| Low strike / sweep | Down + J / K | Down + U / I |
+| Lunge / drive | Forward + J / K | Forward + U / I |
+| Hook / roundhouse | Back + J / K | Back + U / I |
+| Finisher | Forward + J + K | Forward + K |
+| Jump kick | Up + K | Up + I |
+| Throw or break a throw | U + J | J + U |
+| Guard / guard low | U / Down + U | J / Down + J |
+| Quick rise | Tap U on landing | Tap J on landing |
+| Climb from the edge | Hold U | Hold J |
 
-For two players on one keyboard, player one uses WASD and F, G, V, B. Player two uses the
-arrows and the semicolon, quote, period and slash keys. Both players can use gamepads.
+**Forward** means toward the opponent. Jump diagonally with Up and a direction.
+Tap Up to jump once or hold it to jump again on landing. You can punch or kick
+in the air. On a pad, use L1 / R1 to circle when those buttons are available.
 
-**Forward** means toward the opponent. In close range, try U, I, K in sequence,
-pressing the next button when a hit lands. You can queue it during the impact pause.
-A blocked or missed strike cannot chain. A second jab after a hit becomes a hook.
+Press Enter to pause. U opens the move list, J restarts and Enter confirms a menu choice.
+At the end of a match, I replays the finish at half speed. Enter returns to the result.
 
-Standing guard covers high and mid strikes. Low guard ducks highs and throws, stops lows
-and loses to mids. A jump kick clears sweeps. A strike during an opponent's windup
-adds three damage. The H, M and L meters show armor at each height. Each starts with
-30 points. Breaking a plate darkens that part of the model and adds three damage to
-later hits at that height. Throws bypass armor.
+In close range try punch, kick, heavy. Press the next button when a hit lands. A blocked
+or missed strike cannot chain. A second jab after a hit becomes a hook.
 
-A fighter knocked over the edge can catch it once each round. Hold guard to climb
-before the opponent can land a low attack. At the match result, press I to replay
-the finish at half speed. Enter returns to the result without changing the score.
+A standing guard covers high and mid strikes. A crouch avoids highs and throws.
+A low guard stops lows and loses to mids. Jump kicks clear sweeps. A counter hit
+adds three damage. With armor damage enabled, H, M and L each start with 30 points.
+Breaking a plate darkens it and adds three damage to later hits at that height.
+Throws bypass armor.
 
-- **Arcade** pits you against the ten other fighters. CPU reaction and defense improve
-  as you advance. Win two rounds to take a match.
-  Press Enter after a match to advance or retry.
-- **VS CPU** and **VS Player** let you pick both fighters and the arena. A knockout,
-  a hit that sends the opponent out of the ring, or more health after 30 seconds wins
-  a round. Draws score no point.
-- **Practice** shows startup frames and base damage as you attack. Pause and press I to
-  switch between standing still, standing guard and low guard. The dummy recovers
-  health and armor after two seconds without a hit. There is no timer or ring out.
-- **Motion Gallery** plays all converted clips. Use Left / Right to orbit, Up / Down
-  to zoom, U / I to change motion, J to pause and K to change arena.
+A fighter knocked over the edge can catch it once per round. Hold guard to climb
+before the opponent lands a low attack. A knockout, a ring out, or more health at
+time up wins a round. Hits score points based on damage and combo length. Winning a
+round adds a bonus based on the time left.
 
 ## What the alpha covers
 

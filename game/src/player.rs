@@ -7,6 +7,8 @@ use kumite_sdk::button::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Idle,
+    Crouch,
+    Jump,
     Step(bool),
     Dash(bool),
     Block(bool),
@@ -48,6 +50,9 @@ pub struct Player {
     tap: (u16, u8),
     dash: Option<bool>,
     guard_press: u8,
+    jump_press: u8,
+    pub air: u16,
+    drift: Vec2,
 }
 
 impl Player {
@@ -74,6 +79,9 @@ impl Player {
             tap: (0, 0),
             dash: None,
             guard_press: 0,
+            jump_press: 0,
+            air: 0,
+            drift: Vec2::ZERO,
         }
     }
     pub fn start(&mut self, action: Action) {
@@ -90,6 +98,8 @@ impl Player {
         self.buffer = None;
         self.combo = 0;
         self.tap = (0, 0);
+        self.air = 0;
+        self.jump_press = 0;
     }
     pub fn facing(self, axis: Vec2) -> Vec2 {
         match self.action {
@@ -108,6 +118,10 @@ impl Player {
             let t = (f32::from(self.frame) / n).min(1.);
             4. * t * (1. - t)
         };
+        if self.air > 0 {
+            let t = (f32::from(self.air) - 5.).clamp(0., 38.) / 38.;
+            return 1.85 * 4. * t * (1. - t);
+        }
         match self.action {
             Action::Attack(Attack::Leap) => 0.54 * arc(39.),
             Action::Thrown => 0.94 * arc(30.),
@@ -127,13 +141,18 @@ impl Player {
         if !frozen {
             self.tap.1 = self.tap.1.saturating_sub(1);
             self.guard_press = self.guard_press.saturating_sub(1);
+            self.jump_press = self.jump_press.saturating_sub(1);
             self.buffer = self.buffer.filter(|(_, n)| *n > 1).map(|(a, n)| (a, n - 1));
         }
         self.dash = None;
         if press & GUARD != 0 {
             self.guard_press = 9;
         }
+        if pad & UP != 0 && self.air == 0 && pad & (GUARD | 15) == 0 {
+            self.jump_press = 6;
+        }
         if let Some(a) = Attack::command(pad, press, forward) {
+            self.jump_press = 0;
             self.buffer = Some((a, 10));
             self.tap = (0, 0);
         } else if press & (RIGHT | LEFT) != 0 && !frozen {
@@ -190,7 +209,37 @@ impl Player {
         self.age();
         self.slide();
         let low = pad & DOWN != 0;
+        let held = |bit| f32::from(u8::from(pad & bit != 0));
+        let forward = sign * (held(RIGHT) - held(LEFT));
+        if self.air > 0 {
+            self.air += 1;
+            if self.air > 48 {
+                self.air = 0;
+            } else {
+                self.pos += self.drift;
+            }
+        }
         match self.action {
+            Jump if self.air > 0 => {
+                if self.air <= 29
+                    && let Some((a, _)) = self.buffer.take()
+                {
+                    self.locked = axis;
+                    let attack = if matches!(
+                        a,
+                        crate::moves::Attack::Strike | crate::moves::Attack::Lunge | crate::moves::Attack::Hook
+                    ) {
+                        crate::moves::Attack::Strike
+                    } else {
+                        crate::moves::Attack::Leap
+                    };
+                    self.start(Attack(attack));
+                    if attack == crate::moves::Attack::Leap {
+                        self.frame = 10;
+                    }
+                }
+                return;
+            }
             Hit(_) | Guarded(_) if self.frame < self.stun => return,
             Down | Thrown => {
                 let fast = self.frame >= 25 && self.guard_press > 0;
@@ -231,7 +280,7 @@ impl Player {
             }
             Attack(a) => {
                 let m = a.motion(self.fighter);
-                if self.frame <= m.startup {
+                if self.frame <= m.startup && self.air == 0 {
                     self.pos += self.locked * (m.travel / f32::from(m.startup));
                 }
                 if self.confirmed
@@ -247,6 +296,9 @@ impl Player {
             }
             _ => {}
         }
+        if self.air > 0 {
+            return;
+        }
         if let Some((a, _)) = self.buffer.take() {
             self.locked = axis;
             self.start(Attack(a));
@@ -254,16 +306,28 @@ impl Player {
             if self.action != Block(low) {
                 self.start(Block(low));
             }
+        } else if self.jump_press > 0 && !low {
+            self.jump_press = 0;
+            self.air = 1;
+            self.drift = axis * (forward * 0.047);
+            self.start(Jump);
         } else if let Some(forward) = self.dash {
             self.locked = axis;
             self.start(Dash(forward));
         } else {
-            let held = |bit| f32::from(u8::from(pad & bit != 0));
-            let forward = sign * (held(RIGHT) - held(LEFT));
-            let side = sign * (held(DOWN) - held(UP));
-            let action = if forward == 0. && side == 0. { Idle } else { Step(forward >= 0.) };
+            let side = sign * (held(SHOULDERS[2]) - held(SHOULDERS[0]));
+            let action = if low {
+                Crouch
+            } else if forward == 0. && side == 0. {
+                Idle
+            } else {
+                Step(forward >= 0.)
+            };
             if self.action != action {
                 self.start(action);
+            }
+            if low {
+                return;
             }
             let speed = match self.fighter {
                 1 | 6 | 9 => 0.90,
