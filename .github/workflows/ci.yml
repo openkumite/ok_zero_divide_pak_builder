@@ -1,0 +1,23 @@
+# This builder's checks, and its module (zero_divide.builder) as a release for a tag vX.Y.Z, by the workflow all pak builders
+# share.
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ["v[0-9]+.[0-9]+.[0-9]+", "v[0-9]+.[0-9]+.[0-9]+-*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  builder:
+    uses: openkumite/ok_pak_common/.github/workflows/builder.yml@7747d7af9f5cb9200c37a43ec67f898bf9368ff3
+    permissions:
+      contents: write

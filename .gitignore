@@ -1,0 +1,15 @@
+/target/
+/logic/
+/out/
+*.builder
+*.wasm
+*.pak
+*.part
+*.work
+*.iso
+*.bin
+*.chd
+*.cue
+*.7z
+*.zip
+.DS_Store

@@ -1,0 +1,279 @@
+//! Draw the converter's indexed GLBs. A fighter vertex has one rigid joint.
+//! Stage nodes can share a mesh, rotate independently and carry morph targets.
+use anyhow::{Context, Result, bail, ensure};
+use glam::{Mat4, Quat, Vec3};
+use gltf::{animation::util::ReadOutputs, mesh::Mode};
+use kumite_sdk::scene::{self, Filter, Surface, Vertex};
+
+#[derive(Clone, Copy)]
+struct Local {
+    t: Vec3,
+    r: Quat,
+}
+
+enum Keys {
+    Translation(Vec<Vec3>),
+    Rotation(Vec<Quat>),
+    Morph(Vec<f32>, usize),
+}
+
+struct Channel {
+    node: usize,
+    times: Vec<f32>,
+    keys: Keys,
+}
+
+pub struct Clip {
+    pub slot: u16,
+    pub seconds: f32,
+    channels: Vec<Channel>,
+}
+
+impl Clip {
+    fn read(a: gltf::Animation, blob: &[u8], actor: bool) -> Result<Self> {
+        let slot = if actor {
+            a.name().and_then(|s| s.strip_prefix("motion_")).context("Missing motion number")?.parse()?
+        } else {
+            0
+        };
+        let mut seconds = 0f32;
+        let mut channels = Vec::new();
+        for c in a.channels() {
+            let node = c.target().node().index();
+            let read = c.reader(|_| Some(blob));
+            let times: Vec<_> = read.read_inputs().context("Missing times")?.collect();
+            seconds = seconds.max(*times.last().context("Empty channel")?);
+            let n = times.len();
+            let keys = match read.read_outputs().context("Missing keys")? {
+                ReadOutputs::Translations(v) if v.len() == n => Keys::Translation(v.map(Vec3::from).collect()),
+                ReadOutputs::Rotations(v) => {
+                    let q: Vec<_> = v.into_f32().map(|r| Quat::from_array(r).normalize()).collect();
+                    ensure!(q.len() == n, "Rotation count");
+                    Keys::Rotation(q)
+                }
+                ReadOutputs::MorphTargetWeights(v) => {
+                    let w: Vec<_> = v.into_f32().collect();
+                    ensure!(!w.is_empty() && w.len().is_multiple_of(n), "Weight count");
+                    let count = w.len() / n;
+                    Keys::Morph(w, count)
+                }
+                _ => bail!("Unsupported channel"),
+            };
+            channels.push(Channel { node, times, keys });
+        }
+        Ok(Self { slot, seconds, channels })
+    }
+
+    fn sample(&self, time: f32, local: &mut [Local], weights: &mut [Vec<f32>]) {
+        // Arena tracks use different sample rates. Constant rotations have one key.
+        for Channel { node, times, keys } in &self.channels {
+            let j = times.partition_point(|t| *t <= time).min(times.len() - 1);
+            let i = j.saturating_sub(1);
+            let f = if i == j { 0. } else { ((time - times[i]) / (times[j] - times[i])).clamp(0., 1.) };
+            match keys {
+                Keys::Translation(t) => local[*node].t = t[i].lerp(t[j], f),
+                Keys::Rotation(q) => local[*node].r = q[i].lerp(q[j], f),
+                Keys::Morph(w, n) => {
+                    weights[*node].extend((0..*n).map(|k| w[i * n + k] * (1. - f) + w[j * n + k] * f));
+                }
+            }
+        }
+    }
+}
+
+struct Part {
+    mesh: u32,
+    node: usize,
+    points: Vec<Vertex>,
+    joints: Vec<usize>,
+    morphs: Vec<Vec<Vec3>>,
+    posed: Vec<Vertex>,
+}
+
+pub struct Model {
+    pub file: String,
+    pub clips: Vec<Clip>,
+    rest: Vec<Local>,
+    order: Vec<(usize, Option<usize>)>,
+    skin: Vec<(usize, Mat4)>,
+    materials: Vec<u32>,
+    parts: Vec<Part>,
+}
+
+impl Drop for Model {
+    fn drop(&mut self) {
+        for p in &self.parts {
+            scene::mesh(p.mesh, 0, Surface::Scenery, false, &[], &[]);
+        }
+        for &id in &self.materials {
+            scene::material(id, [0; 2], Filter::Sharp, &[]);
+        }
+    }
+}
+
+// OpenKumite accepts triangles. Give arena 10's line grid a narrow, flat ribbon per line.
+fn grid(points: &mut Vec<Vertex>, indices: &mut Vec<u32>) -> Result<()> {
+    let source = std::mem::take(points);
+    for pair in std::mem::take(indices).as_chunks::<2>().0 {
+        let a = *source.get(pair[0] as usize).context("Grid start")?;
+        let b = *source.get(pair[1] as usize).context("Grid end")?;
+        let delta = Vec3::from(b.pos) - Vec3::from(a.pos);
+        let side = delta.cross(Vec3::Y).normalize_or_zero() * 0.016;
+        let first = points.len() as u32;
+        for (v, t) in [(a, side), (a, -side), (b, side), (b, -side)] {
+            points.push(Vertex { pos: (Vec3::from(v.pos) + t).into(), ..v });
+        }
+        indices.extend([0, 1, 2, 2, 1, 3].map(|i| first + i));
+    }
+    Ok(())
+}
+
+impl Model {
+    pub fn load(file: &str, slot: u32) -> Result<Self> {
+        let glb = gltf::Gltf::from_slice(&crate::read(file)?).with_context(|| file.to_string())?;
+        let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
+        let actor = slot != 0;
+        let mut model = Self {
+            file: file.to_owned(),
+            clips: vec![],
+            rest: vec![],
+            order: vec![],
+            skin: vec![],
+            materials: vec![],
+            parts: vec![],
+        };
+        let base = slot * 128;
+        ensure!(glb.images().len() < 127 && glb.nodes().len() <= 128, "Oversize model");
+        ensure!(scene::material(base, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
+        model.materials.push(base);
+        for im in glb.images() {
+            let gltf::image::Source::View { view, .. } = im.source() else { bail!("External image") };
+            let bytes = blob.get(view.offset()..).and_then(|b| b.get(..view.length())).context("Texture range")?;
+            let png = crate::png(bytes)?;
+            let id = base + 1 + im.index() as u32;
+            ensure!(scene::material(id, [png.width(), png.height()], Filter::Sharp, &png), "Texture rejected");
+            model.materials.push(id);
+        }
+        let buffer = |b: gltf::Buffer| (b.index() == 0).then_some(blob);
+        if actor {
+            let skin = glb.skins().next().context("Missing skin")?;
+            let matrices = skin.reader(buffer).read_inverse_bind_matrices().context("Missing bind matrices")?;
+            model.skin = skin.joints().zip(matrices).map(|(n, m)| (n.index(), Mat4::from_cols_array_2d(&m))).collect();
+        }
+        let mut parents = vec![None; glb.nodes().len()];
+        for node in glb.nodes() {
+            let (t, r, _) = node.transform().decomposed();
+            model.rest.push(Local { t: t.into(), r: Quat::from_array(r) });
+            for child in node.children() {
+                parents[child.index()] = Some(node.index());
+            }
+            let Some(mesh) = node.mesh() else { continue };
+            for prim in mesh.primitives() {
+                let read = prim.reader(buffer);
+                let mat = prim.material();
+                let pbr = mat.pbr_metallic_roughness();
+                let tex = pbr.base_color_texture().map_or(0, |v| 1 + v.texture().source().index());
+                let factor = pbr.base_color_factor();
+                let mut colors = read.read_colors(0).map(|c| c.into_rgba_f32());
+                let mut normals = read.read_normals();
+                let mut uv = read.read_tex_coords(0).map(|u| u.into_f32());
+                let mut points = vec![];
+                for pos in read.read_positions().context("Missing positions")? {
+                    let normal = normals.as_mut().and_then(Iterator::next).unwrap_or([0., 1., 0.]);
+                    let mut color = colors.as_mut().and_then(Iterator::next).unwrap_or([1.; 4]);
+                    for (c, scale) in color.iter_mut().zip(factor) {
+                        *c *= scale;
+                    }
+                    for c in &mut color[..3] {
+                        *c = c.powf(1. / 2.2);
+                    }
+                    let uv = uv.as_mut().and_then(Iterator::next).unwrap_or_default();
+                    points.push(Vertex {
+                        pos,
+                        uv,
+                        color,
+                        normal: [normal[0], normal[1], normal[2], 0.],
+                        material: if actor { [0.16, 22., 0., 1.] } else { [0.; 4] },
+                    });
+                }
+                let mut indices: Vec<_> = read.read_indices().context("Missing indices")?.into_u32().collect();
+                match prim.mode() {
+                    Mode::Lines if !actor => grid(&mut points, &mut indices)?,
+                    Mode::Triangles => {}
+                    _ => bail!("Unexpected primitive"),
+                }
+                let mut joints = vec![];
+                if actor {
+                    joints = read
+                        .read_joints(0)
+                        .context("Missing joint indices")?
+                        .into_u16()
+                        .map(|x| usize::from(x[0]))
+                        .collect();
+                    ensure!(
+                        joints.len() == points.len() && joints.iter().all(|&i| i < model.skin.len()),
+                        "Invalid skin"
+                    );
+                }
+                let mut morphs = vec![];
+                for (p, _, _) in read.read_morph_targets() {
+                    let deltas: Vec<_> = p.context("Missing morph deltas")?.map(Vec3::from).collect();
+                    ensure!(deltas.len() == points.len(), "Morph count");
+                    morphs.push(deltas);
+                }
+                ensure!(model.parts.len() < 128, "Too many primitives");
+                let id = base + model.parts.len() as u32;
+                let surface = if actor { Surface::Actor } else { Surface::Scenery };
+                ensure!(scene::mesh(id, model.materials[tex], surface, true, &points, &indices), "Mesh rejected");
+                model.parts.push(Part { mesh: id, node: node.index(), posed: points.clone(), points, joints, morphs });
+            }
+        }
+        ensure!(!model.parts.is_empty(), "Empty model");
+        let mut done = vec![false; parents.len()];
+        while model.order.len() < parents.len() {
+            let before = model.order.len();
+            for (i, &parent) in parents.iter().enumerate() {
+                if !done[i] && parent.is_none_or(|p| done[p]) {
+                    model.order.push((i, parent));
+                    done[i] = true;
+                }
+            }
+            ensure!(model.order.len() > before, "Cycle in skeleton");
+        }
+        model.clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
+        model.pose(Mat4::IDENTITY, None, 0.)?;
+        Ok(model)
+    }
+
+    pub fn meshes(&self) -> impl Iterator<Item = u32> + '_ {
+        self.parts.iter().map(|p| p.mesh)
+    }
+
+    pub fn pose(&mut self, placement: Mat4, motion: Option<usize>, time: f32) -> Result<()> {
+        let mut local = self.rest.clone();
+        let mut weights = vec![vec![]; local.len()];
+        if let Some(i) = motion {
+            self.clips.get(i).context("Unknown motion")?.sample(time, &mut local, &mut weights);
+        }
+        let mut world = vec![Mat4::IDENTITY; local.len()];
+        for &(i, parent) in &self.order {
+            let n = local[i];
+            world[i] = parent.map_or(placement, |p| world[p]) * Mat4::from_rotation_translation(n.r, n.t);
+        }
+        let skin: Vec<_> = self.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
+        for p in &mut self.parts {
+            for (i, (v, out)) in p.points.iter().zip(&mut p.posed).enumerate() {
+                let transform = if skin.is_empty() { world[p.node] } else { skin[p.joints[i]] };
+                let mut pos = Vec3::from(v.pos);
+                for (m, &w) in p.morphs.iter().zip(&weights[p.node]) {
+                    pos += m[i] * w;
+                }
+                out.pos = transform.transform_point3(pos).into();
+                let [x, y, z, _] = v.normal;
+                out.normal = transform.transform_vector3(Vec3::new(x, y, z)).extend(0.).into();
+            }
+            ensure!(scene::mesh_move(p.mesh, &p.posed), "Cannot pose {}", self.file);
+        }
+        Ok(())
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "zd_pak"
+description = "Local fights for the Zero Divide OpenKumite pak"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+glam = { version = "=0.34.3", features = ["libm", "scalar-math"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+gltf = { version = "1.4", default-features = false, features = ["utils", "names", "KHR_materials_unlit"] }
+kumite_sdk = { git = "https://github.com/openkumite/openkumite", branch = "main" }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+kumite_pak = { git = "https://github.com/openkumite/openkumite", branch = "main" }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
