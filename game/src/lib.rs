@@ -1,7 +1,9 @@
 //! An offline OpenKumite game using the player's converted Zero Divide disc.
+mod cpu;
 mod fight;
 mod model;
 mod moves;
+mod player;
 mod ui;
 mod view;
 
@@ -104,6 +106,7 @@ struct Divide {
     picks: [Pick; 2],
     arena: usize,
     bout: usize,
+    exhibition: usize,
     clock: u32,
     game: Option<Fight>,
     pause_choice: usize,
@@ -138,6 +141,7 @@ impl Divide {
             picks: DEFAULTS,
             arena: 0,
             bout: 0,
+            exhibition: 0,
             clock: 0,
             game: None,
             pause_choice: 0,
@@ -190,7 +194,11 @@ impl Divide {
         if self.picks[0] == self.picks[1] {
             self.picks[1].costume ^= 1;
         }
-        self.game = Some(Fight::new(mode, self.picks.map(|p| p.id)));
+        let mut game = Fight::new(mode, self.picks.map(|p| p.id));
+        if mode == Mode::Arcade {
+            game.skill = self.bout.min(9) as u8;
+        }
+        self.game = Some(game);
         sdk::share_keyboard(mode == Mode::Versus);
         self.go(Page::Battle);
     }
@@ -198,6 +206,12 @@ impl Divide {
         self.cursor = 1;
         self.picks = DEFAULTS;
         self.arena = 0;
+        if demo {
+            let k = self.exhibition;
+            self.picks = [Pick { id: k % COUNT, costume: k % 2 }, Pick { id: (k + 4) % COUNT, costume: k % 2 }];
+            self.arena = k % STAGES;
+            self.exhibition = (k + 1) % (COUNT * STAGES);
+        }
         self.start(if demo { Mode::Demo } else { Mode::Solo });
     }
     fn battle(&mut self, input: &Input) {
@@ -205,7 +219,21 @@ impl Divide {
         if g.paused
             && let Some(&(_, key)) = input.keys.first()
         {
+            if g.guide {
+                if matches!(key, Key::Start | Key::Back | Key::Button(_)) {
+                    g.guide = false;
+                }
+                return;
+            }
             match key {
+                Key::Button(0) => {
+                    g.guide = true;
+                    return;
+                }
+                Key::Button(1) if g.mode == Mode::Practice => {
+                    g.dummy = cycle(g.dummy, 1, 3);
+                    return;
+                }
                 Key::Up | Key::Down => {
                     self.pause_choice = cycle(self.pause_choice, if key == Key::Up { -1 } else { 1 }, 3);
                     play(13, 0.3);
@@ -240,7 +268,11 @@ impl Divide {
             Event::None => {}
             Event::Round => play(15, 0.5),
             Event::Guard => play(21, 0.6),
-            Event::Hit => play(22 + (g.ticks % 6) as u8, 0.87),
+            Event::Hit => {
+                let heavy = g.impact.is_some_and(|hit| hit.heavy);
+                let sound = if heavy { 26 + (g.ticks % 2) as u8 } else { 22 + (g.ticks % 4) as u8 };
+                play(sound, if heavy { 0.94 } else { 0.79 });
+            }
             Event::Finish(_) => play(3, 0.8),
             Event::Leave => self.go(Page::Title),
             Event::Continue => {

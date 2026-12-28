@@ -34,33 +34,60 @@ conversion leaves the previous finished pak intact.
 ## Controls
 
 Press **Enter** at the title for the mode menu, **K** for a quick CPU fight or **J** for a demo.
-Press Enter during the demo to take over. Use arrows to select, U or I to switch costumes,
+Press Enter during the demo to take over. Each new demo changes opponents and arena.
+Use arrows to select, U or I to switch costumes,
 Enter to confirm and Esc to go back. Identical picks use different costumes in a match.
 
 | Action | Solo keyboard | Pad |
 | --- | --- | --- |
 | Approach or retreat | Left / Right | Left / Right |
 | Circle | Up / Down | Up / Down |
-| Light attack | U | 1 |
-| Mid attack | I | 2 |
-| Guard | J | 3 |
-| Heavy attack | K | 4 |
-| Sweep | Down + I | Down + 2 |
-| Low guard | Down + J | Down + 3 |
+| Dash or backdash | Double-tap Left / Right | Double-tap Left / Right |
+| Jab | U | 1 |
+| Kick | I | 2 |
+| Heavy | K | 4 |
+| Low strike / sweep | Down + U / I | Down + 1 / 2 |
+| Lunge / drive | Forward + U / I | Forward + 1 / 2 |
+| Hook / roundhouse | Back + U / I | Back + 1 / 2 |
+| Finisher | Forward + K | Forward + 4 |
+| Jump kick | Up + I | Up + 2 |
+| Throw or break a throw | J + U | 3 + 1 |
+| Guard / guard low | J / Down + J | 3 / Down + 3 |
+| Quick rise | Tap J on landing | Tap 3 on landing |
+| Climb from the edge | Hold J | Hold 3 |
 | Pause or confirm | Enter | Start |
+| Move list while paused | U | 1 |
+| Change dummy guard while paused in Practice | I | 2 |
 | Restart while paused | J | 3 |
+| Replay after a match | I | 2 |
 | Return to title during a fight | Esc | Back |
 
 For two players on one keyboard, player one uses WASD and F, G, V, B. Player two uses the
 arrows and the semicolon, quote, period and slash keys. Both players can use gamepads.
 
-- **Arcade** pits you against the ten other fighters. Win two rounds to take a match.
+**Forward** means toward the opponent. In close range, try U, I, K in sequence,
+pressing the next button when a hit lands. You can queue it during the impact pause.
+A blocked or missed strike cannot chain. A second jab after a hit becomes a hook.
+
+Standing guard covers high and mid strikes. Low guard ducks highs and throws, stops lows
+and loses to mids. A jump kick clears sweeps. A strike during an opponent's windup
+adds three damage. The H, M and L meters show armor at each height. Each starts with
+30 points. Breaking a plate darkens that part of the model and adds three damage to
+later hits at that height. Throws bypass armor.
+
+A fighter knocked over the edge can catch it once each round. Hold guard to climb
+before the opponent can land a low attack. At the match result, press I to replay
+the finish at half speed. Enter returns to the result without changing the score.
+
+- **Arcade** pits you against the ten other fighters. CPU reaction and defense improve
+  as you advance. Win two rounds to take a match.
   Press Enter after a match to advance or retry.
 - **VS CPU** and **VS Player** let you pick both fighters and the arena. A knockout,
   a hit that sends the opponent out of the ring, or more health after 30 seconds wins
   a round. Draws score no point.
-- **Practice** has a stationary opponent, no timer and no ring outs. The opponent
-  recovers after two seconds without a hit.
+- **Practice** shows startup frames and base damage as you attack. Pause and press I to
+  switch between standing still, standing guard and low guard. The dummy recovers
+  health and armor after two seconds without a hit. There is no timer or ring out.
 - **Motion Gallery** plays all converted clips. Use Left / Right to orbit, Up / Down
   to zoom, U / I to change motion, J to pause and K to change arena.
 
@@ -72,10 +99,11 @@ tracks. The pak retains the converter's supplementary models, pictures and audio
 resources the game does not display or play.
 
 The simulation runs at 60 Hz and interpolates the disc's 30 Hz motion. Each fighter has
-four attack assignments chosen by inspecting the animation poses. Hit frames, damage,
-movement, guard rules, CPU, camera and audio cues are approximations. The original move
-tables, hit volumes and AI remain undecoded. The menus, progression and HUD are specific
-to this pak. Throws, story endings, online matches and saves are not implemented.
+12 commands with poses chosen from the converted clips. The combat system uses its
+own timing, reach, damage, guard, throw, armor and recovery rules. The CPU, camera,
+menus, progression, HUD and audio cues are also specific to this pak. The original
+move tables, hit volumes and AI remain undecoded. Story endings, online matches and
+saves are not implemented.
 Some stage effects are missing, including palette cycling and the tile shuffle in arena 10.
 
 ## Development
@@ -83,7 +111,10 @@ Some stage effects are missing, including palette cycling and the tile shuffle i
 - `src/` implements the shared `PakBuilder`, CLI and WASI module. The builder stages the
   converter's writes and adds the files in stable order under `assets/`. The converter
   index is `assets/manifest.json`. The engine reads `manifest.json` and `logic.wasm` at the root.
-- `game/` contains the simulation, controls, menus and GLB renderer. Run `sh build_logic.sh`
+- `game/src/moves.rs` assigns motion slots and attack timings. `player.rs` handles
+  movement, buffering and action transitions. `fight.rs` resolves contacts and rounds
+  and keeps a rolling replay buffer. `cpu.rs` generates pad inputs.
+- `game/` also contains the menus and GLB renderer. Run `sh build_logic.sh`
   to rebuild just the embedded module.
 - To create `out/zero_divide.builder`, keep the checkout named `ok_zero_divide_pak_builder`
   beside [ok_pak_common](https://github.com/openkumite/ok_pak_common) and run

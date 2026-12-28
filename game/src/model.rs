@@ -94,6 +94,7 @@ pub struct Model {
     pub file: String,
     pub clips: Vec<Clip>,
     pub standing_height: f32,
+    zones: Vec<usize>,
     rest: Vec<Local>,
     order: Vec<(usize, Option<usize>)>,
     skin: Vec<(usize, Mat4)>,
@@ -138,6 +139,7 @@ impl Model {
             file: file.to_owned(),
             clips: vec![],
             standing_height: 0.,
+            zones: vec![],
             rest: vec![],
             order: vec![],
             skin: vec![],
@@ -244,9 +246,33 @@ impl Model {
         }
         model.clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
+        model.zones.resize(model.skin.len(), 0);
         model.pose(Mat4::IDENTITY, actor.then_some(0), 0.)?;
         if actor {
-            model.standing_height = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(2.2, f32::max);
+            let top = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(0., f32::max);
+            model.standing_height = top.max(2.2);
+            // Partition rigid joints in neutral stance. Damage stays on that
+            // joint as it moves, even on the non-humanoid rigs.
+            let mut heights = vec![(0f32, 0u32); model.skin.len()];
+            for part in &model.parts {
+                for (&joint, v) in part.joints.iter().zip(&part.posed) {
+                    heights[joint].0 += v.pos[1];
+                    heights[joint].1 += 1;
+                }
+            }
+            model.zones = heights
+                .into_iter()
+                .map(|(sum, n)| {
+                    let h = sum / n.max(1) as f32;
+                    if h > 0.68 * top {
+                        0
+                    } else if h > 0.33 * top {
+                        1
+                    } else {
+                        2
+                    }
+                })
+                .collect();
         }
         Ok(model)
     }
@@ -256,10 +282,31 @@ impl Model {
     }
 
     pub fn pose(&mut self, placement: Mat4, motion: Option<usize>, time: f32) -> Result<()> {
+        self.blend(placement, motion, time, None, [crate::player::ARMOR; 3])
+    }
+
+    pub fn blend(
+        &mut self,
+        placement: Mat4,
+        motion: Option<usize>,
+        time: f32,
+        previous: Option<(usize, f32, f32)>,
+        armor: [u8; 3],
+    ) -> Result<()> {
         let mut local = self.rest.clone();
         let mut weights = vec![vec![]; local.len()];
         if let Some(i) = motion {
             self.clips.get(i).context("Unknown motion")?.sample(time, &mut local, &mut weights);
+        }
+        // Blend in local bone space so elbows and knees keep their length.
+        // Only fighters transition between clips. Stage morphs use pose().
+        if let Some((index, old_time, mix)) = previous {
+            let mut from = self.rest.clone();
+            self.clips[index].sample(old_time, &mut from, &mut weights);
+            for (a, b) in local.iter_mut().zip(from) {
+                a.r = b.r.slerp(a.r, mix);
+                a.t = b.t.lerp(a.t, mix);
+            }
         }
         let mut world = vec![Mat4::IDENTITY; local.len()];
         for &(i, parent) in &self.order {
@@ -269,7 +316,20 @@ impl Model {
         let skin: Vec<_> = self.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
         for p in &mut self.parts {
             for (i, (v, out)) in p.points.iter().zip(&mut p.posed).enumerate() {
-                let transform = if skin.is_empty() { world[p.node] } else { skin[p.joints[i]] };
+                let transform = if skin.is_empty() {
+                    world[p.node]
+                } else {
+                    let joint = p.joints[i];
+                    let integrity = armor[self.zones[joint]];
+                    let exposure = if integrity == 0 {
+                        0.43
+                    } else {
+                        0.8 + 0.2 * f32::from(integrity) / f32::from(crate::player::ARMOR)
+                    };
+                    out.material[0] = if integrity == 0 { 0.02 } else { v.material[0] };
+                    out.material[3] = exposure;
+                    skin[joint]
+                };
                 let mut pos = Vec3::from(v.pos);
                 for (m, &w) in p.morphs.iter().zip(&weights[p.node]) {
                     pos += m[i] * w;

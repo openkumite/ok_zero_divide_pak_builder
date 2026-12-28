@@ -105,7 +105,7 @@ fn ring_out_requires_a_hit_and_practice_has_no_ring_out() {
         let mut f = close(mode);
         f.players[0].pos.x = 10.4;
         f.players[1].pos.x = 11.6;
-        for _ in 0..30 {
+        for _ in 0..160 {
             f.tick(&pads(8, 0));
         }
         assert_eq!(f.ring_out, mode == Mode::Versus);
@@ -176,20 +176,35 @@ fn every_costume_motion_and_stage() -> Result<()> {
                 Action::Step(true),
                 Action::Block(false),
                 Action::Block(true),
-                Action::Hit,
+                Action::Hit(moves::Level::High),
                 Action::Down,
-                Action::Attack(Attack::Strike),
-                Action::Attack(Attack::Kick),
-                Action::Attack(Attack::Power),
-                Action::Attack(Attack::Sweep),
-            ] {
+                Action::Guarded(true),
+                Action::Guarded(false),
+                Action::Dash(false),
+                Action::Dash(true),
+                Action::Hit(moves::Level::Low),
+                Action::Hit(moves::Level::Mid),
+                Action::Thrown,
+                Action::Toss,
+                Action::Rise,
+                Action::Catch,
+                Action::Hang,
+                Action::Climb,
+                Action::Fall,
+            ]
+            .into_iter()
+            .chain(Attack::ALL.map(Action::Attack))
+            {
                 let clip = m
                     .clips
                     .iter()
                     .find(|c| c.slot == action.slot(id))
                     .unwrap_or_else(|| panic!("{} {action:?}", def.file));
                 if let Action::Attack(kind) = action {
-                    assert!(action.time(id, kind.motion(id).startup, clip.seconds) <= clip.seconds + 0.001);
+                    let frame = kind.motion(id).startup;
+                    let peak = action.time(id, frame, clip.seconds);
+                    assert!(peak > 0. && peak <= clip.seconds + 0.001, "{} {action:?}", def.file);
+                    assert_eq!(action.time(id, frame + 1, clip.seconds), peak);
                 }
             }
         }
@@ -202,6 +217,11 @@ fn every_costume_motion_and_stage() -> Result<()> {
         g.draw(size)?;
         g.tick(&key(Key::Start));
         g.draw(size)?;
+        g.tick(&key(Key::Button(0)));
+        assert!(g.game.as_ref().unwrap().guide);
+        g.draw([640., 480.])?;
+        g.tick(&key(Key::Back));
+        assert!(!g.game.as_ref().unwrap().guide);
         g.tick(&key(Key::Down));
         g.tick(&key(Key::Start));
         assert_eq!(g.page, Page::Select(0));
@@ -226,4 +246,227 @@ fn every_costume_motion_and_stage() -> Result<()> {
         assert_eq!(g.page, Page::Clear);
     }
     Ok(())
+}
+
+#[test]
+fn directions_are_relative_and_dash_needs_two_taps() {
+    use button::*;
+    for forward in [LEFT, RIGHT] {
+        let back = forward ^ (LEFT | RIGHT);
+        let commands =
+            [1, 2, 8, DOWN | 2, DOWN | 1, forward | 1, forward | 2, back | 1, back | 2, forward | 8, UP | 2, 5];
+        for (a, pad) in Attack::ALL.into_iter().zip(commands) {
+            assert_eq!(Attack::command(pad, pad, forward), Some(a));
+        }
+    }
+    let mut f = Fight::new(Mode::Versus, [1, 2]);
+    f.phase = Phase::Play;
+    for mask in [RIGHT, 0, RIGHT] {
+        f.tick(&pads(mask, mask));
+    }
+    assert_eq!(f.players.map(|p| p.action), [Action::Dash(true), Action::Dash(false)]);
+    for _ in 0..12 {
+        f.tick(&Input::default());
+    }
+    assert!(f.players[0].pos.x > 0. && f.players[1].pos.x > 2.);
+}
+
+#[test]
+fn throw_beats_standing_guard_but_can_be_broken_or_ducked() {
+    assert_eq!(strike(5, 4), [100, 79]);
+    assert_eq!(strike(5, button::DOWN | 4), [100, 100]);
+    assert_eq!(strike(5, 5), [100, 100]);
+    let mut f = close(Mode::Versus);
+    for i in 0..20 {
+        f.tick(&pads(5, if i == 7 { 5 } else { 0 }));
+    }
+    assert_eq!(f.players.map(|p| p.hp), [100; 2]);
+    assert!(matches!(f.feedback, Some((0, fight::Response::Escape, 0, _))));
+}
+
+#[test]
+fn followups_buffer_during_hit_stop_and_scale_damage() {
+    for id in 0..COUNT {
+        let mut f = close(Mode::Versus);
+        f.players[0].fighter = id;
+        for (n, input) in [1, 2, 8].into_iter().enumerate() {
+            f.tick(&pads(input, 0));
+            let mut hit = false;
+            for _ in 0..50 {
+                if f.tick(&Input::default()) == Event::Hit {
+                    hit = true;
+                    break;
+                }
+            }
+            assert!(hit, "{id} hit {}", n + 1);
+            assert_eq!(f.players[0].combo, n as u8 + 1, "{id}");
+        }
+        assert_eq!(f.players[1].action, Action::Down);
+        if id == 0 {
+            assert_eq!(f.players[1].hp, 100 - 9 - 12 - 19);
+        }
+    }
+}
+
+#[test]
+fn active_window_hits_a_late_approach_only_once() {
+    let mut f = close(Mode::Versus);
+    f.players[1].pos.x = 1.11;
+    for _ in 0..10 {
+        f.tick(&pads(1, 0));
+    }
+    assert_eq!(f.players[1].hp, 100);
+    assert_eq!(f.tick(&pads(0, button::LEFT)), Event::Hit);
+    for _ in 0..14 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.players[1].hp, 91);
+}
+
+#[test]
+fn jumping_kick_clears_sweeps_and_guard_speeds_up_recovery() {
+    assert_eq!(strike(button::UP | 2, button::DOWN | 2), [100, 82]);
+    let mut f = close(Mode::Versus);
+    for _ in 0..54 {
+        f.tick(&pads(8, 0));
+    }
+    assert_eq!(f.players[1].action, Action::Down);
+    for _ in 0..6 {
+        f.tick(&pads(0, 4));
+    }
+    assert_eq!(f.players[1].action, Action::Rise);
+    for _ in 0..23 {
+        f.tick(&pads(0, 4));
+    }
+    assert_eq!(f.players[1].action, Action::Block(false));
+}
+
+#[test]
+fn ledge_recovery_is_once_per_round_and_low_attacks_can_interrupt() {
+    for save in [true, false] {
+        let mut f = close(Mode::Versus);
+        f.players[0].pos.x = 10.4;
+        f.players[1].pos.x = 11.6;
+        for _ in 0..60 {
+            f.tick(&pads(8, 0));
+        }
+        assert_eq!(f.players[1].action, Action::Hang);
+        assert!(!f.ring_out);
+        if save {
+            for _ in 0..46 {
+                f.tick(&pads(0, 4));
+            }
+            assert_eq!(f.players[1].action, Action::Block(false));
+            assert_eq!(f.players[1].hp, 76);
+            f.players[0].pos.x = 10.4;
+            f.players[1].pos.x = 11.6;
+            for _ in 0..40 {
+                f.tick(&pads(8, 0));
+            }
+        } else {
+            for _ in 0..26 {
+                f.tick(&pads(button::DOWN | 2, 0));
+            }
+        }
+        assert!(f.ring_out);
+        assert_eq!(f.wins, [1, 0]);
+    }
+}
+
+#[test]
+fn high_damage_and_repeated_demo_matches_are_deterministic() {
+    let mut f = close(Mode::Versus);
+    f.players[0].fighter = 6;
+    for _ in 0..45 {
+        f.tick(&pads(button::RIGHT | 8, 0));
+    }
+    assert_eq!(f.players[1].hp, 70);
+    for id in 0..COUNT {
+        let mut first = Fight::new(Mode::Demo, [id, (id + 5) % COUNT]);
+        first.skill = (id % 10) as u8;
+        let mut second = Fight::new(first.mode, first.players.map(|p| p.fighter));
+        second.skill = first.skill;
+        for _ in 0..7500 {
+            let event = first.tick(&Input::default());
+            assert_eq!(event, second.tick(&Input::default()));
+            for (a, b) in first.players.iter().zip(second.players) {
+                assert_eq!((a.action, a.hp, a.pos), (b.action, b.hp, b.pos));
+            }
+            if event == Event::Leave {
+                break;
+            }
+        }
+        assert!(first.finished());
+    }
+}
+
+#[test]
+fn armor_only_amplifies_followup_hits_on_the_broken_plate() {
+    use moves::Level::*;
+    let mut f = close(Mode::Practice);
+    let p = &mut f.players[1];
+    assert_eq!(p.absorb(Mid, 24), 24);
+    assert_eq!(p.absorb(Mid, 9), 9);
+    assert_eq!(p.armor, [30, 0, 30]);
+    assert_eq!(p.absorb(Mid, 13), 16);
+    assert_eq!(p.absorb(High, 11), 11);
+    assert_eq!(p.absorb(Grab, 21), 21);
+    assert_eq!(p.armor, [19, 0, 30]);
+    for _ in 0..125 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.players[1].armor, [30; 3]);
+}
+
+#[test]
+fn replay_keeps_result_and_does_not_run_the_simulation() {
+    let mut f = close(Mode::Versus);
+    f.wins = [1, 0];
+    f.players[1].hp = 1;
+    for _ in 0..150 {
+        f.tick(&Input::default());
+    }
+    for _ in 0..80 {
+        f.tick(&pads(1, 0));
+    }
+    assert!(f.finished());
+    let end = f.ticks;
+    let phase = f.phase;
+    for skip in [false, true] {
+        f.tick(&key(Key::Button(1)));
+        assert_eq!(f.progress(), Some(0.));
+        let first = f.displayed().ticks;
+        assert!(first < end);
+        assert_eq!(f.displayed().players[1].hp, 1);
+        f.tick(&Input::default());
+        assert_eq!(f.displayed().ticks, first);
+        f.tick(&Input::default());
+        assert_eq!(f.displayed().ticks, first + 1);
+        if skip {
+            assert_eq!(f.tick(&key(Key::Start)), Event::None);
+        } else {
+            for _ in 2..240 {
+                assert_eq!(f.tick(&pads(8, 5)), Event::None);
+            }
+        }
+        assert!(f.progress().is_none());
+        assert_eq!((f.ticks, f.phase, f.wins), (end, phase, [2, 0]));
+    }
+    assert_eq!(f.tick(&key(Key::Start)), Event::Continue);
+}
+
+#[test]
+fn dummy_can_guard_at_either_height_and_keeps_setting_on_restart() {
+    for (dummy, pad, damage) in [(1, 8, 0), (2, button::DOWN | 2, 0), (2, 2, 14)] {
+        let mut f = close(Mode::Practice);
+        f.dummy = dummy;
+        for _ in 0..65 {
+            f.tick(&pads(pad, 0));
+        }
+        assert_eq!(f.players[1].hp, 100 - damage);
+        f.tick(&key(Key::Start));
+        f.tick(&key(Key::Button(2)));
+        assert_eq!(f.dummy, dummy);
+        assert_eq!(f.players[1].hp, 100);
+    }
 }

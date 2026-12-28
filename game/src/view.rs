@@ -1,5 +1,9 @@
 //! Only the displayed stage and two active costumes stay resident.
-use crate::{Catalog, Pick, fight::Fight, model::Model};
+use crate::{
+    Catalog, Pick,
+    fight::{Action, Fight, Phase},
+    model::Model,
+};
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
 use kumite_sdk::scene::{self, Light, Scene, Shadow};
@@ -49,34 +53,76 @@ impl View {
         for m in self.slots.iter().take(1 + actors.len()).flatten() {
             s.meshes.extend(m.meshes());
         }
-        scene::show(Some(s.clone()));
         s
     }
     pub fn battle(&mut self, data: &Catalog, picks: [Pick; 2], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
-        self.stage(data, arena, f.ticks)?;
-        let axis = f.axis();
+        let shot = f.displayed();
+        self.stage(data, arena, shot.ticks)?;
+        let axis = shot.axis();
         let mut height = 0f32;
-        for (i, p) in f.players.iter().enumerate() {
+        for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
             height = height.max(m.standing_height);
-            let slot = p.action.slot(p.fighter);
-            let n = m
-                .clips
-                .iter()
-                .position(|c| c.slot == slot)
-                .with_context(|| format!("Missing motion {slot} in {}", m.file))?;
-            let time = p.action.time(p.fighter, p.frame, m.clips[n].seconds);
+            let sample = |action: Action, frame: u16| -> Result<_> {
+                let slot = action.slot(p.fighter);
+                let n = m
+                    .clips
+                    .iter()
+                    .position(|c| c.slot == slot)
+                    .with_context(|| format!("Missing motion {slot} in {}", m.file))?;
+                Ok((n, action.time(p.fighter, frame, m.clips[n].seconds)))
+            };
+            let (n, time) = sample(p.action, p.frame)?;
+            let previous = if p.frame < 4 && p.previous.0 != p.action {
+                let (old, t) = sample(p.previous.0, p.previous.1)?;
+                Some((old, t, (p.frame as f32 + 1.) / 5.))
+            } else {
+                None
+            };
             // The converted skeleton faces +Z in its neutral pose.
             let facing = p.facing(if i == 0 { axis } else { -axis });
-            let mat = Mat4::from_translation(xyz(p.pos, 0.)) * Mat4::from_rotation_y(facing.x.atan2(facing.y));
-            m.pose(mat, Some(n), time)?;
+            // A hanging body sits outside the floor, its arms over the lip.
+            let overhang = match p.action {
+                Action::Catch => (p.frame as f32 / 12.).min(1.),
+                Action::Hang | Action::Fall => 1.,
+                Action::Climb => (1. - p.frame as f32 / 18.).max(0.),
+                _ => 0.,
+            };
+            let at = p.pos - facing * overhang * 0.32;
+            let mat = Mat4::from_translation(xyz(at, p.height())) * Mat4::from_rotation_y(facing.x.atan2(facing.y));
+            m.blend(mat, Some(n), time, previous, p.armor)?;
         }
-        let at = f.players.map(|p| p.pos);
+        let at = shot.players.map(|p| p.pos);
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
-        let distance = ((gap + 2.55) / (aspect * 0.60)).max(height * 2.18 + gap * 0.22);
-        let eye = xyz(mid + axis.perp() * distance, height * 0.56 + 0.10 * distance);
-        Ok(self.show(eye, xyz(mid, height * 0.51), &at, f.ticks))
+        let edge = shot
+            .players
+            .iter()
+            .map(|p| match p.action {
+                Action::Catch => (p.frame as f32 / 18.).min(1.),
+                Action::Hang | Action::Fall => 1.,
+                Action::Climb => (1. - p.frame as f32 / 30.).max(0.),
+                _ => 0.,
+            })
+            .fold(0f32, f32::max);
+        let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
+        let end = if let Phase::Result(n) = f.phase { (n as f32 / 95.).min(1.) } else { 0. };
+        let lift = shot.players.iter().map(|p| p.height()).fold(0f32, f32::max);
+        let distance =
+            ((gap + 2.55) / (aspect * 0.60)).max(height * 2.18 + gap * 0.22) + lift * 0.72 + edge * 2.5 + intro * 1.2;
+        let angle = f.progress().map_or(0.40 * intro - 0.24 * end, |t| 0.53 - 0.83 * t);
+        let orbit = Vec2::from_angle(angle).rotate(axis.perp());
+        let eye = xyz(mid + orbit * distance, height * 0.56 + 0.10 * distance + intro * 1.25 - edge * 0.73);
+        let mut scene = self.show(eye, xyz(mid, height * 0.51 + lift * 0.23 - edge * 0.8), &at, shot.ticks);
+        if let Some(hit) = shot.impact {
+            let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
+            let pulse = (1. - hit.age as f32 / 10.).max(0.);
+            scene.flash =
+                Some((xyz(hit.point, if hit.low { 0.42 } else { 1.4 }).into(), (glow * pulse * pulse * 1.8).into()));
+            scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
+        }
+        scene::show(Some(scene.clone()));
+        Ok(scene)
     }
 
     pub fn preview(
@@ -111,7 +157,7 @@ impl View {
         let mid = direction.perp() * offset;
         let aim = xyz(mid, center);
         let height = if who.is_some() { center + 0.35 } else { 6.2 };
-        self.show(xyz(mid + direction * distance, height), aim, actors, clock);
+        scene::show(Some(self.show(xyz(mid + direction * distance, height), aim, actors, clock)));
         Ok(slot)
     }
 }

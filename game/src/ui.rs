@@ -1,7 +1,8 @@
 //! The screen uses a 960 x 540 safe area. The arena fills the display.
 use crate::{
     Divide, MENU, NAMES, Page,
-    fight::{Fight, Mode, Phase},
+    fight::{Action, Fight, Mode, Phase, Response},
+    moves::{Attack, Level},
 };
 use glam::{Vec2, Vec3};
 use kumite_sdk::{Align, Draw, Row, scene::Scene};
@@ -126,7 +127,55 @@ impl Canvas {
         }
         self.footer("Arrows   Move      U / I   Costume      Enter   Confirm      Esc   Back");
     }
+    fn guide(&mut self, f: &Fight) {
+        let id = f.players[0].fighter;
+        self.rect([67., 32., 826., 476.], NAVY);
+        self.ribbon([67., 32., 814., 42.], 12., CYAN);
+        self.text(98., 53., 21., format!("{}    /    MOVE LIST", NAMES[id]), DARK, Align::Left);
+        self.text(864., 53., 16., "P1    PAD  1 / 2 / 3 / 4", DARK, Align::Right);
+        let inputs = [
+            "1", "2", "4", "DOWN + 2", "DOWN + 1", "FWD + 1", "FWD + 2", "BACK + 1", "BACK + 2", "FWD + 4", "UP + 2",
+            "3 + 1",
+        ];
+        for (i, attack) in Attack::ALL.into_iter().enumerate() {
+            let col = if i < 6 { 93. } else { 489. };
+            let y = 132. + 35. * (i % 6) as f32;
+            if i % 6 == 0 {
+                self.text(col, 98., 14., "COMMAND      MOVE           LEVEL  DMG", FAINT, Align::Left);
+            }
+            let m = attack.motion(id);
+            self.rect([col - 6., y - 16., 381., 31.], if i % 2 == 0 { [22, 45, 67, 255] } else { [14, 32, 50, 255] });
+            self.text(col, y, 15., inputs[i], GOLD, Align::Left);
+            self.text(col + 113., y, 15., attack.label(), WHITE, Align::Left);
+            let level = match m.level {
+                Level::High => "HIGH",
+                Level::Mid => "MID",
+                Level::Low => "LOW",
+                Level::Grab => "GRAB",
+            };
+            self.text(col + 257., y, 15., level, CYAN, Align::Left);
+            self.text(col + 357., y, 15., m.damage.to_string(), WHITE, Align::Right);
+        }
+        self.rect([89., 340., 782., 1.], FAINT);
+        let keys = if f.mode == Mode::Versus {
+            "Shared keyboard     P1   F G V B       P2   ; ' . /"
+        } else {
+            "Solo keyboard     1  U      2  I      3  J      4  K"
+        };
+        self.center(365., 16., keys, CYAN);
+        self.center(396., 16., "Double-tap to dash. Hold 3 to guard or Down + 3 to guard low.", WHITE);
+        self.center(422., 16., "On hit, try 1, 2, 4. Use 3 + 1 to throw or break a throw.", WHITE);
+        self.center(468., 16., "Enter   Return to pause menu", GOLD);
+    }
     fn hud(&mut self, g: &Divide, f: &Fight) {
+        if let Some(progress) = f.progress() {
+            self.ribbon([37., 34., 122., 30.], 8., NAVY);
+            self.text(101., 49., 18., "REPLAY", GOLD, Align::Center);
+            self.rect([214., 471., 532., 37.], NAVY);
+            self.center(489., 16., "1/2 SPEED       Enter   Return to result", WHITE);
+            self.rect([214., 508., 532. * progress, 3.], CYAN);
+            return;
+        }
         let margin = self.y;
         self.y = 0.;
         for (i, p) in f.players.iter().enumerate() {
@@ -137,6 +186,11 @@ impl Canvas {
             self.ribbon([x - 4., 20., 377., 55.], dir * 10., NAVY);
             self.ribbon([x, 25., 369., 16.], dir * 4., [102, 45, 54, 255]);
             let hp = 369. * f32::from(p.hp) * 0.01;
+            let trail = 369. * f32::from(p.trailing_hp) * 0.01;
+            if trail > hp {
+                self.ribbon([if left { x + 369. - trail } else { x }, 25., trail, 16.], dir * 4., [250, 123, 88, 255]);
+            }
+            let color = if p.hp <= 20 { [255, 80, 59, 255] } else { color };
             if hp > 0. {
                 self.ribbon([if left { x + 369. - hp } else { x }, 25., hp, 16.], dir * 4., color);
             }
@@ -150,8 +204,44 @@ impl Canvas {
                 let x = if left { x + 334. + k as f32 * 16. } else { x + 8. + k as f32 * 16. };
                 self.ribbon([x, 52., 11., 11.], dir * 3., if k < f.wins[i] { color } else { [70, 83, 101, 255] });
             }
+            for (zone, n) in p.armor.into_iter().enumerate() {
+                let x = x + 118. + zone as f32 * 48.;
+                self.text(x, 58., 13., ["H", "M", "L"][zone], FAINT, Align::Left);
+                self.rect([x + 10., 55., 27., 6.], [105, 51, 54, 255]);
+                self.rect(
+                    [x + 10., 55., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 6.],
+                    if n <= 10 { [255, 120, 67, 255] } else { color },
+                );
+            }
+            let mut label = String::new();
+            if let Some((side, response, damage, _)) = f.feedback
+                && side == i
+            {
+                label = match response {
+                    Response::Blocked if f.mode == Mode::Practice => "BLOCK".into(),
+                    Response::Counter => "COUNTER".into(),
+                    Response::Throw => "THROW".into(),
+                    Response::Escape => "THROW BREAK".into(),
+                    _ => String::new(),
+                };
+                if f.mode == Mode::Practice && damage > 0 {
+                    label = format!("{label}  {damage} DMG");
+                }
+            }
             if p.combo > 1 {
-                self.text(edge, 104., 20., format!("{} HIT", p.combo), color, align);
+                label = format!("{} HIT  {label}", p.combo);
+            }
+            if p.fracture > 0 {
+                label = "ARMOR BREAK".into();
+            }
+            if matches!(p.action, Action::Catch | Action::Hang) {
+                label = "HOLD GUARD TO CLIMB".into();
+            }
+            if !label.is_empty() {
+                let text = label.trim();
+                let w = text.len() as f32 * 11. + 23.;
+                self.ribbon([if left { edge - 5. } else { edge - w + 5. }, 85., w, 29.], dir * 5., NAVY);
+                self.text(edge, 99., 17., text, color, align);
             }
         }
         self.rect([428., 13., 104., 68.], NAVY);
@@ -161,9 +251,21 @@ impl Canvas {
         self.y = margin;
         if f.paused {
             self.rect(self.screen(), [3, 6, 15, 165]);
+            if f.guide {
+                self.guide(f);
+                return;
+            }
             self.center(144., 30., "PAUSED", WHITE);
             self.choices(325., 190., &["RESUME", "SELECT FIGHTER", "TITLE"], g.pause_choice);
-            self.center(378., 16., "Enter   Confirm       J   Restart match", WHITE);
+            self.center(378., 16., "Enter   Confirm       U   Move list       J   Restart", WHITE);
+            if f.mode == Mode::Practice {
+                self.center(
+                    411.,
+                    17.,
+                    format!("I   Training dummy    < {} >", ["STAND", "GUARD", "LOW GUARD"][f.dummy]),
+                    CYAN,
+                );
+            }
             return;
         }
         match f.phase {
@@ -191,9 +293,9 @@ impl Canvas {
                 self.center(242., 36., label, GOLD);
                 if f.finished() && n >= 45 && f.mode != Mode::Demo {
                     self.footer(if f.mode == Mode::Arcade && f.wins[0] == 2 {
-                        "Enter   Advance"
+                        "Enter   Advance       I   Replay"
                     } else {
-                        "Enter   Rematch       Esc   Title"
+                        "Enter   Rematch       I   Replay       Esc   Title"
                     });
                 }
             }
@@ -201,7 +303,14 @@ impl Canvas {
         }
         let caption = match f.mode {
             Mode::Arcade => format!("ARCADE   {:02} / 10", g.bout + 1),
-            Mode::Practice => "PRACTICE".into(),
+            Mode::Practice => {
+                if let Action::Attack(a) = f.players[0].action {
+                    let m = a.motion(f.players[0].fighter);
+                    format!("{}    {}F    {} DMG", a.label(), m.startup, m.damage)
+                } else {
+                    format!("PRACTICE   /   {}", ["STAND", "GUARD", "LOW GUARD"][f.dummy])
+                }
+            }
             Mode::Versus => "VS PLAYER".into(),
             Mode::Solo => "VS CPU".into(),
             Mode::Demo => "DEMO    Enter to play".into(),
@@ -221,8 +330,19 @@ impl Canvas {
         let k = 0.5 * h / (spot.dot(forward) * (scene.fov * 0.5).tan());
         let c = Vec2::new(w, h) * 0.5 + Vec2::new(spot.dot(right), -spot.dot(right.cross(forward))) * k;
         let a = hit.age as f32;
-        for i in 0..14 {
-            let d = Vec2::from_angle(i as f32 * 2.4) * (1. + (i % 3) as f32 * 0.44) * self.scale;
+        let power = if hit.heavy { 1.65 } else { 1. };
+        let fade = 255 - hit.age * 17;
+        if hit.age < 9 {
+            let r = (7. + a * 4.) * power * self.scale;
+            let shade = if hit.blocked { [98, 221, 255, fade] } else { [255, 217, 130, fade] };
+            for i in 0..20 {
+                let ends =
+                    [i, i + 1].map(|j| (c + Vec2::from_angle(j as f32 * std::f32::consts::TAU / 20.) * r).to_array());
+                self.list.push(Draw::Line { ends, width: (3.2 - a * 0.28) * self.scale, color: shade });
+            }
+        }
+        for i in 0..if hit.heavy { 23 } else { 14 } {
+            let d = Vec2::from_angle(i as f32 * 2.4) * (1. + (i % 3) as f32 * 0.44) * self.scale * power;
             let ends = [c + d * (a * 2.3), c + d * (a * 1.5 + 14.)].map(|v| v.to_array());
             let mut color = if i % 2 == 0 {
                 WHITE
@@ -231,7 +351,7 @@ impl Canvas {
             } else {
                 GOLD
             };
-            color[3] = 255 - hit.age * 17;
+            color[3] = fade;
             self.list.push(Draw::Line { ends, width: 2.8 * self.scale, color });
         }
     }
@@ -245,7 +365,7 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> 
         Page::Select(i) => s.select(g, i),
         Page::Battle => {
             if let Some(f) = &g.game {
-                if let (Some(c), Some(hit)) = (camera, f.impact) {
+                if let (Some(c), Some(hit)) = (camera, f.displayed().impact) {
                     s.impact(c, hit, [w, h]);
                 }
                 s.hud(g, f);
