@@ -10,8 +10,10 @@ It uses original combat rules and requires no PlayStation BIOS or emulator.
 
 ## Build and play
 
-In OpenKumite, open **Game data → Pak builders**, add `zero_divide.builder` from a file and
-choose the disc. Select a CUE with its BIN beside it, a CHD, or a ZIP or 7z archive containing
+For a prebuilt module, download the **builder** artifact from a successful
+[GitHub Actions run on main](https://github.com/openkumite/ok_zero_divide_pak_builder/actions/workflows/ci.yml?query=branch%3Amain)
+and extract the ZIP. In OpenKumite, open **Game data → Pak builders**, add
+`zero_divide.builder` from a file and choose the disc. Select a CUE with its BIN beside it, a CHD, or a ZIP or 7z archive containing
 the image. A data-only ISO works without music.
 
 To build from source, use stable Rust and a shell with `sh`. Cargo builds the embedded game

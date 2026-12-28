@@ -55,8 +55,10 @@ impl View {
     pub fn battle(&mut self, data: &Catalog, picks: [Pick; 2], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         self.stage(data, arena, f.ticks)?;
         let axis = f.axis();
+        let mut height = 0f32;
         for (i, p) in f.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
+            height = height.max(m.standing_height);
             let slot = p.action.slot(p.fighter);
             let n = m
                 .clips
@@ -72,9 +74,9 @@ impl View {
         let at = f.players.map(|p| p.pos);
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
-        let distance = ((gap + 2.55) / (aspect * 0.60)).max(4.9 + gap * 0.22);
-        let eye = xyz(mid + axis.perp() * distance, 1.25 + 0.10 * distance);
-        Ok(self.show(eye, xyz(mid, 1.12), &at, f.ticks))
+        let distance = ((gap + 2.55) / (aspect * 0.60)).max(height * 2.18 + gap * 0.22);
+        let eye = xyz(mid + axis.perp() * distance, height * 0.56 + 0.10 * distance);
+        Ok(self.show(eye, xyz(mid, height * 0.51), &at, f.ticks))
     }
 
     pub fn preview(
@@ -87,11 +89,16 @@ impl View {
         camera: [f32; 3],
     ) -> Result<u16> {
         self.stage(data, arena, clock)?;
-        let [yaw, distance, offset] = camera;
+        let [yaw, mut distance, mut offset] = camera;
+        let mut center = 0.;
         let mut slot = 0;
         let actors: &[Vec2] = if let Some(pick) = who {
             let def = data.model(pick);
             let model = self.load(1, &def.file)?;
+            let scale = model.standing_height / 2.2;
+            center = model.standing_height * 0.51;
+            distance *= scale;
+            offset *= scale;
             ensure!(model.clips.len() == def.clips, "Wrong motion count");
             let c = model.clips.get(clip).context("Missing clip")?;
             slot = c.slot;
@@ -102,8 +109,8 @@ impl View {
         };
         let direction = Vec2::from_angle(yaw);
         let mid = direction.perp() * offset;
-        let aim = xyz(mid, if who.is_some() { 1.1 } else { 0. });
-        let height = if who.is_some() { 1.45 } else { 6.2 };
+        let aim = xyz(mid, center);
+        let height = if who.is_some() { center + 0.35 } else { 6.2 };
         self.show(xyz(mid + direction * distance, height), aim, actors, clock);
         Ok(slot)
     }

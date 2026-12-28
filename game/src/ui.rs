@@ -52,15 +52,21 @@ impl Canvas {
         self.list.push(Draw::Polygon { corners: vec![[x + d, y], [x + w + d, y], [x + w, y + h], [x, y + h]], color });
     }
     fn footer(&mut self, text: impl Into<String>) {
-        self.rect([0., 490., 960., 50.], NAVY);
-        self.rect([0., 490., 960., 1.], CYAN);
-        self.center(515., 16., text, WHITE);
+        let [x, _, w, h] = self.screen();
+        self.rect([x, 220. + h * 0.5, w, 50.], NAVY);
+        self.rect([x, 220. + h * 0.5, w, 1.], CYAN);
+        self.center(245. + h * 0.5, 16., text, WHITE);
+    }
+    fn screen(&self) -> [f32; 4] {
+        let (dx, dy) = (self.x / self.scale, self.y / self.scale);
+        [-dx, -dy, 960. + 2. * dx, 540. + 2. * dy]
     }
     fn header(&mut self, left: &str, right: impl Into<String>) {
-        self.rect([0., 0., 960., 65.], NAVY);
-        self.rect([0., 64., 960., 2.], CYAN);
-        self.text(30., 33., 25., left, WHITE, Align::Left);
-        self.text(930., 33., 18., right, GOLD, Align::Right);
+        let [x, y, w, _] = self.screen();
+        self.rect([x, y, w, 65.], NAVY);
+        self.rect([x, y + 64., w, 2.], CYAN);
+        self.text(30., y + 33., 25., left, WHITE, Align::Left);
+        self.text(930., y + 33., 18., right, GOLD, Align::Right);
     }
     fn choices(&mut self, x: f32, y: f32, items: &[&str], selected: usize) {
         for (i, item) in items.iter().enumerate() {
@@ -76,9 +82,9 @@ impl Canvas {
         }
     }
     fn title(&mut self, g: &Divide) {
-        self.rect([0., 0., 960., 540.], DARK);
-        self.image(2, [0., 0., 960., 540.]);
-        self.rect([0., 0., 960., 540.], [0, 9, 23, 116]);
+        self.rect(self.screen(), DARK);
+        self.image(2, self.screen());
+        self.rect(self.screen(), [0, 9, 23, 116]);
         if g.page == Page::Title {
             self.image(1, [237., 62., 486., 334.]);
             let pulse = ((g.clock as f32 * 0.066).sin() * 30.) as i16;
@@ -121,6 +127,8 @@ impl Canvas {
         self.footer("Arrows   Move      U / I   Costume      Enter   Confirm      Esc   Back");
     }
     fn hud(&mut self, g: &Divide, f: &Fight) {
+        let margin = self.y;
+        self.y = 0.;
         for (i, p) in f.players.iter().enumerate() {
             let left = i == 0;
             let dir = if left { 1. } else { -1. };
@@ -150,8 +158,9 @@ impl Canvas {
         let time = if f.mode == Mode::Practice { "--".to_owned() } else { format!("{:02}", f.time.div_ceil(60)) };
         self.center(37., 35., time, if f.time <= 600 { GOLD } else { WHITE });
         self.center(67., 13., format!("ROUND {}", f.round), FAINT);
+        self.y = margin;
         if f.paused {
-            self.rect([0., 0., 960., 540.], [3, 6, 15, 165]);
+            self.rect(self.screen(), [3, 6, 15, 165]);
             self.center(144., 30., "PAUSED", WHITE);
             self.choices(325., 190., &["RESUME", "SELECT FIGHTER", "TITLE"], g.pause_choice);
             self.center(378., 16., "Enter   Confirm       J   Restart match", WHITE);
@@ -197,8 +206,11 @@ impl Canvas {
             Mode::Solo => "VS CPU".into(),
             Mode::Demo => "DEMO    Enter to play".into(),
         };
-        self.rect([345., 498., 270., 31.], NAVY);
-        self.center(513., 15., caption, WHITE);
+        if !(matches!(f.phase,Phase::Result(n) if n>=45) && f.finished() && f.mode != Mode::Demo) {
+            let bottom = margin / self.scale;
+            self.rect([345., 498. + bottom, 270., 31.], NAVY);
+            self.center(513. + bottom, 15., caption, WHITE);
+        }
     }
 
     fn impact(&mut self, scene: &Scene, hit: crate::fight::Impact, [w, h]: [f32; 2]) {
@@ -226,7 +238,7 @@ impl Canvas {
 }
 
 pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> Vec<Draw> {
-    let scale = (w / 960.).min(h / 540.);
+    let scale = (w / 960.).min(h / 540.).max(0.01);
     let mut s = Canvas { scale, x: (w - 960. * scale) * 0.5, y: (h - 540. * scale) * 0.5, list: vec![] };
     match g.page {
         Page::Title | Page::Mode => s.title(g),

@@ -93,6 +93,7 @@ struct Part {
 pub struct Model {
     pub file: String,
     pub clips: Vec<Clip>,
+    pub standing_height: f32,
     rest: Vec<Local>,
     order: Vec<(usize, Option<usize>)>,
     skin: Vec<(usize, Mat4)>,
@@ -136,6 +137,7 @@ impl Model {
         let mut model = Self {
             file: file.to_owned(),
             clips: vec![],
+            standing_height: 0.,
             rest: vec![],
             order: vec![],
             skin: vec![],
@@ -241,7 +243,11 @@ impl Model {
             ensure!(model.order.len() > before, "Cycle in skeleton");
         }
         model.clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
-        model.pose(Mat4::IDENTITY, None, 0.)?;
+        // Frame a costume once from its neutral stance so the camera stays steady during a move.
+        model.pose(Mat4::IDENTITY, actor.then_some(0), 0.)?;
+        if actor {
+            model.standing_height = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(2.2, f32::max);
+        }
         Ok(model)
     }
 

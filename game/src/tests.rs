@@ -147,6 +147,16 @@ fn every_costume_motion_and_stage() -> Result<()> {
         g.tick(&key(k));
     }
     assert_eq!(g.page, Page::Gallery);
+    // On a 4:3 screen the control bars must sit outside the centered 16:9 safe area.
+    let bars: Vec<_> = ui::draw(&g, [640., 480.], 0, None)
+        .into_iter()
+        .filter_map(|d| match d {
+            sdk::Draw::Rect { at, .. } if at[3] > 10. => Some(at),
+            _ => None,
+        })
+        .collect();
+    assert!(bars.iter().any(|r| r[1].abs() < 0.01));
+    assert!(bars.iter().any(|r| (r[1] + r[3] - 480.).abs() < 0.01));
     assert_eq!(g.clip + 1, g.data.model(g.picks[0]).clips);
     g.draw(size)?;
     let mut count = 0;
@@ -197,5 +207,23 @@ fn every_costume_motion_and_stage() -> Result<()> {
         assert_eq!(g.page, Page::Select(0));
     }
     assert_eq!(count, 4366);
+    // A completed arcade run visits every other fighter exactly once, even for a boss pick.
+    for hero in 0..COUNT {
+        g.bout = 0;
+        g.picks[0].id = hero;
+        g.start(Mode::Arcade);
+        let mut seen = [false; COUNT];
+        seen[hero] = true;
+        for _ in 1..COUNT {
+            let opponent = g.picks[1].id;
+            assert!(!seen[opponent]);
+            seen[opponent] = true;
+            let fight = g.game.as_mut().unwrap();
+            fight.wins = [2, 0];
+            fight.phase = Phase::Result(60);
+            g.tick(&key(Key::Start));
+        }
+        assert_eq!(g.page, Page::Clear);
+    }
     Ok(())
 }

@@ -298,8 +298,8 @@ impl Divide {
                         if self.cursor == MENU.len() - 1 {
                             self.clip = 0;
                             self.paused = false;
-                            self.yaw = 0.45;
-                            self.zoom = 5.;
+                            self.yaw = 2.2;
+                            self.zoom = 5.85;
                             self.go(Page::Gallery);
                         } else if self.cursor == 0 {
                             self.start(Mode::Arcade);
@@ -374,14 +374,14 @@ impl Divide {
                 self.view.preview(&self.data, self.arena, None, 0, self.clock, [t * 0.004, 17., 0.])?;
             }
             Page::Select(side) => {
-                let d = 5.75f32.max(6.8 / aspect);
+                let d = 5.98f32.max(7.8 / aspect);
                 self.view.preview(
                     &self.data,
                     0,
                     Some(self.picks[side]),
                     0,
                     self.clock,
-                    [1. + 0.35 * (t * 0.014).sin(), d, -0.16 * d * aspect.min(1.85)],
+                    [1.84 + 0.28 * (t * 0.014).sin(), d, -0.16 * d * aspect.min(1.85)],
                 )?;
             }
             Page::Gallery | Page::Clear => {
