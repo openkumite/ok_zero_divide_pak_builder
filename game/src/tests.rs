@@ -215,6 +215,13 @@ fn every_costume_motion_and_stage() -> Result<()> {
             g.tick(&Input::default());
         }
         g.draw(size)?;
+        let fight = g.game.as_mut().unwrap();
+        fight.impact =
+            Some(fight::Impact { point: glam::Vec2::new(-1., 2.), low: true, blocked: true, heavy: false, age: 1 });
+        let scene = g.view.battle(&g.data, g.picks, g.arena, fight, 16. / 9.)?;
+        let (color, at) = scene.flash.unwrap();
+        assert_eq!(at, [-1., 0.42, 2.]);
+        assert!(color[2] > color[0] && color[0] > 0.);
         g.tick(&key(Key::Start));
         g.draw(size)?;
         g.tick(&key(Key::Button(0)));

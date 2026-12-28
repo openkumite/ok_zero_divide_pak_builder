@@ -31,6 +31,12 @@ pub struct Impact {
     pub heavy: bool,
     pub age: u8,
 }
+impl Impact {
+    pub fn position(self) -> glam::Vec3 {
+        glam::Vec3::new(self.point.x, if self.low { 0.42 } else { 1.4 }, self.point.y)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
     Ready(u16),

@@ -326,7 +326,7 @@ impl Canvas {
         let eye = Vec3::from(scene.eye);
         let forward = (Vec3::from(scene.target) - eye).normalize();
         let right = forward.cross(Vec3::Y).normalize();
-        let spot = Vec3::new(hit.point.x, if hit.low { 0.42 } else { 1.4 }, hit.point.y) - eye;
+        let spot = hit.position() - eye;
         let k = 0.5 * h / (spot.dot(forward) * (scene.fov * 0.5).tan());
         let c = Vec2::new(w, h) * 0.5 + Vec2::new(spot.dot(right), -spot.dot(right.cross(forward))) * k;
         let a = hit.age as f32;

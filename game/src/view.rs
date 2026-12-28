@@ -117,8 +117,8 @@ impl View {
         if let Some(hit) = shot.impact {
             let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
             let pulse = (1. - hit.age as f32 / 10.).max(0.);
-            scene.flash =
-                Some((xyz(hit.point, if hit.low { 0.42 } else { 1.4 }).into(), (glow * pulse * pulse * 1.8).into()));
+            let color = glow * pulse * pulse * 1.8;
+            scene.flash = Some((color.into(), hit.position().into()));
             scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
         }
         scene::show(Some(scene.clone()));
