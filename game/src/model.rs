@@ -94,6 +94,7 @@ pub struct Model {
     pub file: String,
     pub clips: Vec<Clip>,
     pub standing_height: f32,
+    portrait: bool,
     zones: Vec<usize>,
     rest: Vec<Local>,
     order: Vec<(usize, Option<usize>)>,
@@ -135,10 +136,13 @@ impl Model {
         let glb = gltf::Gltf::from_slice(&crate::read(file)?).with_context(|| file.to_string())?;
         let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
         let actor = slot != 0;
+        let skinned = glb.skins().next().is_some();
+        ensure!(actor || !skinned, "Unexpected skin on arena");
         let mut model = Self {
             file: file.to_owned(),
             clips: vec![],
             standing_height: 0.,
+            portrait: actor && !skinned,
             zones: vec![],
             rest: vec![],
             order: vec![],
@@ -159,7 +163,7 @@ impl Model {
             model.materials.push(id);
         }
         let buffer = |b: gltf::Buffer| (b.index() == 0).then_some(blob);
-        if actor {
+        if skinned {
             let skin = glb.skins().next().context("Missing skin")?;
             let matrices = skin.reader(buffer).read_inverse_bind_matrices().context("Missing bind matrices")?;
             model.skin = skin.joints().zip(matrices).map(|(n, m)| (n.index(), Mat4::from_cols_array_2d(&m))).collect();
@@ -207,7 +211,7 @@ impl Model {
                     _ => bail!("Unexpected primitive"),
                 }
                 let mut joints = vec![];
-                if actor {
+                if skinned {
                     joints = read
                         .read_joints(0)
                         .context("Missing joint indices")?
@@ -247,8 +251,8 @@ impl Model {
         model.clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
         model.zones.resize(model.skin.len(), 0);
-        model.pose(Mat4::IDENTITY, actor.then_some(0), 0.)?;
-        if actor {
+        model.pose(Mat4::IDENTITY, skinned.then_some(0), 0.)?;
+        if skinned {
             let top = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(0., f32::max);
             model.standing_height = top.max(2.2);
             // Partition rigid joints in neutral stance. Damage stays on that
@@ -335,6 +339,11 @@ impl Model {
                     pos += m[i] * w;
                 }
                 out.pos = transform.transform_point3(pos).into();
+                // Some busts include a long rear assembly. Keep it behind the
+                // central divider instead of letting it enter the other window.
+                if self.portrait && out.pos[0] * placement.w_axis.x < 0. {
+                    out.pos[0] = 0.;
+                }
                 let [x, y, z, _] = v.normal;
                 out.normal = transform.transform_vector3(Vec3::new(x, y, z)).extend(0.).into();
             }

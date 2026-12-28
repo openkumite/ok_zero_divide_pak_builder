@@ -34,24 +34,36 @@ conversion leaves the previous finished pak intact.
 ## Start a game
 
 Use Up / Down on the title screen and press **Enter** or **J** to select. Esc goes back.
+The three entries are **1 Player**, **VS Play** and **Option**. **U** opens Extras,
 **K** starts a quick fight and **I** runs a demo. Enter during a demo takes over the first fighter.
 
 - **1 Player** starts Arcade. Choose a fighter with Left / Right, change costume with
   Up / Down and confirm with Enter. Enter also skips the match preview. Fight all ten
   opponents and press Enter after each match to advance or retry. Your score carries
   forward after wins.
-- **Versus** lets both players pick at once. On a shared keyboard P1 uses A / D and
+- **VS Play** lets both players pick at once. On a shared keyboard P1 uses A / D and
   V to lock in. P2 uses Left / Right and the period key to lock in. Esc unlocks the
-  picks. The match starts once both players confirm, using P1's home arena.
-- **Options** sets CPU level, rounds to win, time limit, camera, controls, armor damage
-  and music. Use Left / Right to change a setting. Settings last for the session.
-  The defaults are normal difficulty, first to two rounds, 60 seconds, normal camera,
-  three-button controls, armor damage off and music on.
-- **Extras** includes VS CPU, Practice and Motion Gallery. VS CPU and Practice let you
+  picks. The match starts once both players confirm. The first player’s pick sets
+  the arena. Zero and Nereid start on the green second stage.
+- **Option** sets CPU level, rounds to win (1–5), time limit, camera, controls,
+  armor damage and music. Use Left / Right to change a setting. Settings last
+  for the session. Each VS handicap sets that player’s starting health to 100,
+  75, 50 or 25 percent each round. The defaults are normal difficulty, first to
+  two rounds, 60 seconds, normal camera, three-button controls, armor damage
+  off and music on.
+- **Option → Extras** includes VS CPU, Practice and Motion Gallery. VS CPU and Practice let you
   select both fighters and the arena. Practice shows startup frames and damage. Pause
   and press I to change the dummy's guard. The dummy recovers health and armor after
   two seconds without a hit. Practice has no timer or ring outs. In Motion Gallery
   use the arrows to orbit or zoom, U / I to change motion, J to pause and K to change arena.
+
+1 Player and VS Play show eight rotating portraits and a 99-second selection timer.
+At zero the game accepts the current picks. Turn on **Option → Bonus Fighters**
+to add Zulu, Xtal and Neco to these modes. Extras always offers all eleven.
+
+**View Mode** starts on Normal. Switch alternates the camera angle each round.
+Rolling moves around the action. Player looks over the first fighter’s shoulder.
+Wide shows more of the arena.
 
 ## Controls
 
@@ -79,14 +91,16 @@ layout keeps the previous separate heavy attack.
 | Climb from the edge | Hold U | Hold J |
 
 **Forward** means toward the opponent. Jump diagonally with Up and a direction.
-Tap Up to jump once or hold it to jump again on landing. You can punch or kick
-in the air. On a pad, use L1 / R1 to circle when those buttons are available.
+Tap Up for a short hop. Hold Up through takeoff for a high jump and
+keep holding to repeat after landing. Time an air attack for the descent to hit
+a grounded opponent. On a pad, use L1 / R1 to circle when those buttons are available.
 
 Press Enter to pause. U opens the move list, J restarts and Enter confirms a menu choice.
 At the end of a match, I replays the finish at half speed. Enter returns to the result.
 
-In close range try punch, kick, heavy. Press the next button when a hit lands. A blocked
-or missed strike cannot chain. A second jab after a hit becomes a hook.
+Tap punch three times for a jab, hook and advancing punch. This string can
+continue through a miss or block. Other chains require a hit. In close range try
+punch, kick, heavy. Press the next button when a hit lands.
 
 A standing guard covers high and mid strikes. A crouch avoids highs and throws.
 A low guard stops lows and loses to mids. Jump kicks clear sweeps. A counter hit
@@ -107,7 +121,8 @@ tracks. The pak retains the converter's supplementary models, pictures and audio
 resources the game does not display or play.
 
 The simulation runs at 60 Hz and interpolates the disc's 30 Hz motion. Each fighter has
-12 commands with poses chosen from the converted clips. The combat system uses its
+12 commands with poses chosen from the converted clips. Where the strike ends
+at full extension the renderer plays a matching recovery clip. The combat system uses its
 own timing, reach, damage, guard, throw, armor and recovery rules. The CPU, camera,
 menus, progression, HUD and audio cues are also specific to this pak. The original
 move tables, hit volumes and AI remain undecoded. Story endings, online matches and

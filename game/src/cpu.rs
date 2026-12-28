@@ -10,19 +10,39 @@ use kumite_sdk::button::*;
 pub struct Cpu {
     hold: u16,
     wait: u8,
+    opening: u16,
+    engaged: bool,
 }
 
 impl Cpu {
     pub fn input(&mut self, i: usize, players: [Player; 2], skill: u8, seed: &mut u32) -> u16 {
         let (me, other) = (players[i], players[1 - i]);
+        let (forward, back) = if i == 0 { (RIGHT, LEFT) } else { (LEFT, RIGHT) };
+        let gap = me.pos.distance(other.pos);
+        // Let the first arcade opponent test the distance before closing.
+        // A player who takes the initiative can end the opening at any time.
+        if !self.engaged {
+            let length = [280, 180, 130, 96, 70, 54, 43, 31, 23, 13][usize::from(skill.min(9))];
+            self.opening += 1;
+            self.engaged = self.opening >= length
+                || gap < 2.23
+                || !matches!(other.action, Action::Idle | Action::Step(false) | Action::Crouch);
+            if !self.engaged {
+                let phase = self.opening * 10 / length;
+                return match phase {
+                    2 | 3 if gap < 3.33 => back,
+                    5 if skill < 5 => SHOULDERS[0],
+                    7.. if gap > 2.38 => forward,
+                    _ => 0,
+                };
+            }
+        }
         if self.wait > 0 {
             self.wait -= 1;
             return self.hold;
         }
         *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let r = (*seed >> 16) % 100;
-        let (forward, back) = if i == 0 { (RIGHT, LEFT) } else { (LEFT, RIGHT) };
-        let gap = me.pos.distance(other.pos);
         let power = matches!(me.fighter, 1 | 6 | 8 | 9);
         let defense = 24 + u32::from(skill) * 5;
         self.wait = 10 - skill / 2 + (*seed % 5) as u8;
@@ -95,6 +115,9 @@ impl Cpu {
                         Level::Low if r < defense * 3 / 4 => DOWN | 4,
                         _ => 4,
                     }
+                } else if skill < 6 && r < 29 - 4 * u32::from(skill) && gap > 1.6 {
+                    self.wait = 22 - skill * 2;
+                    if gap < 2.35 && me.pos.abs().max_element() < 10. { back } else { 0 }
                 } else if gap > 2.45 {
                     forward
                 } else if gap > Attack::Kick.motion(me.fighter).reach {

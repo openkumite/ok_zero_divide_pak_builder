@@ -26,6 +26,8 @@ pub enum Action {
 }
 
 pub const ARMOR: u8 = 30;
+pub const TAKEOFF: u16 = 13;
+pub const RECOVER: u16 = 14;
 
 #[derive(Clone, Copy)]
 pub struct Player {
@@ -52,6 +54,7 @@ pub struct Player {
     guard_press: u8,
     jump_press: u8,
     pub air: u16,
+    high_jump: bool,
     drift: Vec2,
 }
 
@@ -81,6 +84,7 @@ impl Player {
             guard_press: 0,
             jump_press: 0,
             air: 0,
+            high_jump: false,
             drift: Vec2::ZERO,
         }
     }
@@ -113,14 +117,18 @@ impl Player {
             _ => axis,
         }
     }
+    pub fn landing(self) -> u16 {
+        TAKEOFF + if self.high_jump { 61 } else { 40 }
+    }
     pub fn height(self) -> f32 {
         let arc = |n: f32| {
             let t = (f32::from(self.frame) / n).min(1.);
             4. * t * (1. - t)
         };
         if self.air > 0 {
-            let t = (f32::from(self.air) - 5.).clamp(0., 38.) / 38.;
-            return 1.85 * 4. * t * (1. - t);
+            let t = (f32::from(self.air.saturating_sub(TAKEOFF)) / f32::from(self.landing() - TAKEOFF)).min(1.);
+            let apex = if self.high_jump { 4.45 } else { 1.9 };
+            return apex * 4. * t * (1. - t);
         }
         match self.action {
             Action::Attack(Attack::Leap) => 0.54 * arc(39.),
@@ -148,12 +156,13 @@ impl Player {
         if press & GUARD != 0 {
             self.guard_press = 9;
         }
-        if pad & UP != 0 && self.air == 0 && pad & (GUARD | 15) == 0 {
+        if pad & UP != 0 && (self.air == 0 || self.air == self.landing() + RECOVER) && pad & (GUARD | 15) == 0 {
             self.jump_press = 6;
         }
         if let Some(a) = Attack::command(pad, press, forward) {
             self.jump_press = 0;
-            self.buffer = Some((a, 10));
+            let jab = a == Attack::Strike && matches!(self.action, Action::Attack(Attack::Strike | Attack::Hook));
+            self.buffer = Some((a, if jab { 15 } else { 10 }));
             self.tap = (0, 0);
         } else if press & (RIGHT | LEFT) != 0 && !frozen {
             let bit = press & (RIGHT | LEFT);
@@ -213,15 +222,20 @@ impl Player {
         let forward = sign * (held(RIGHT) - held(LEFT));
         if self.air > 0 {
             self.air += 1;
-            if self.air > 48 {
+            // Commit to a hop or a full jump at takeoff. Releasing Up in midair
+            // cannot change the trajectory or the landing frame.
+            if self.air == TAKEOFF {
+                self.high_jump = pad & UP != 0;
+            }
+            if self.air > self.landing() + RECOVER {
                 self.air = 0;
-            } else {
+            } else if (TAKEOFF..self.landing()).contains(&self.air) {
                 self.pos += self.drift;
             }
         }
         match self.action {
             Jump if self.air > 0 => {
-                if self.air <= 29
+                if self.air + 7 < self.landing()
                     && let Some((a, _)) = self.buffer.take()
                 {
                     self.locked = axis;
@@ -283,11 +297,17 @@ impl Player {
                 if self.frame <= m.startup && self.air == 0 {
                     self.pos += self.locked * (m.travel / f32::from(m.startup));
                 }
-                if self.confirmed
+                if self.air > 0 && self.frame >= m.duration {
+                    // Finish the jump even if an early air punch has recovered.
+                    self.start(Jump);
+                    self.frame = self.air - 1;
+                    return;
+                }
+                if self.air == 0
                     && self.frame >= m.startup + 4
                     && self.frame <= m.startup + 12
                     && let Some((b, _)) = self.buffer
-                    && let Some(next) = a.link(b, self.combo)
+                    && let Some(next) = a.link(b, self.combo, self.confirmed)
                 {
                     self.buffer = Some((next, 1));
                 } else if self.frame < m.duration {
@@ -309,7 +329,8 @@ impl Player {
         } else if self.jump_press > 0 && !low {
             self.jump_press = 0;
             self.air = 1;
-            self.drift = axis * (forward * 0.047);
+            self.high_jump = false;
+            self.drift = axis * (forward * 0.045);
             self.start(Jump);
         } else if let Some(forward) = self.dash {
             self.locked = axis;
@@ -334,7 +355,7 @@ impl Player {
                 3 | 5 | 7 | 10 => 1.10,
                 _ => 1.,
             };
-            let velocity = axis * forward * if forward > 0. { 0.053 } else { 0.039 } + axis.perp() * (side * 0.043);
+            let velocity = axis * forward * if forward > 0. { 0.028 } else { 0.022 } + axis.perp() * (side * 0.043);
             self.pos += velocity.clamp_length_max(0.056) * speed;
         }
     }

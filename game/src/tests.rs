@@ -143,7 +143,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     let mut g = Divide::open()?;
     let size = [960., 540.];
     g.draw(size)?;
-    for k in [Key::Up, Key::Start, Key::Up, Key::Start, Key::Start, Key::Button(0)] {
+    for k in [Key::Button(0), Key::Up, Key::Start, Key::Start, Key::Button(0)] {
         g.tick(&key(k));
     }
     assert_eq!(g.page, Page::Gallery);
@@ -205,6 +205,12 @@ fn every_costume_motion_and_stage() -> Result<()> {
                     let peak = action.time(id, frame, clip.seconds);
                     assert!(peak > 0. && peak <= clip.seconds + 0.001, "{} {action:?}", def.file);
                     assert_eq!(action.time(id, frame + 1, clip.seconds), peak);
+                    let mv = kind.motion(id);
+                    if let Some((slot, t)) = kind.recovery(id, mv.startup + mv.active) {
+                        assert_eq!(t, 0.);
+                        assert!(m.clips.iter().any(|clip| clip.slot == slot), "Missing recovery {slot} for {id}");
+                        assert_eq!(kind.recovery(id, mv.duration), Some((slot, 1.)));
+                    }
                 }
             }
         }
@@ -234,6 +240,45 @@ fn every_costume_motion_and_stage() -> Result<()> {
         assert_eq!(g.page, Page::Duel);
     }
     assert_eq!(count, 4366);
+    // The select models are unskinned. Exercise them in both player slots,
+    // including the transition back to a skinned fighter.
+    g.choose(2);
+    assert_eq!(g.roster(), 8);
+    assert_eq!(g.picks.map(|p| p.id), [0, 7]);
+    for i in 0..STANDARD {
+        assert_eq!(g.picks.map(|p| p.id), [i, 7 - i]);
+        g.draw([640., 480.])?;
+        g.tick(&Input { keys: vec![(0, Key::Right), (1, Key::Left)], ..Default::default() });
+    }
+    assert_eq!(g.picks.map(|p| p.id), [0, 7]);
+    g.clock = SELECT_TICKS - 1;
+    g.tick(&Input::default());
+    assert_eq!(g.page, Page::Battle);
+    assert_eq!(g.arena, 1);
+    g.draw(size)?;
+    g.choose(0);
+    g.clock = SELECT_TICKS - 1;
+    g.tick(&Input::default());
+    assert_eq!(g.page, Page::Briefing);
+    g.options.bonus = true;
+    g.choose(0);
+    g.tick(&key(Key::Left));
+    assert_eq!(g.picks[0].id, COUNT - 1);
+    g.draw(size)?;
+    g.options.bonus = false;
+    g.go(Page::Title);
+    g.front = 0;
+    g.tick(&key(Key::Up));
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Options);
+    for _ in 0..settings::EXTRAS {
+        g.tick(&key(Key::Down));
+    }
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Mode);
+    g.tick(&key(Key::Start));
+    assert_eq!(g.page, Page::Select(0));
+    assert_eq!(g.roster(), COUNT);
     // Both keyboard seats can change and lock on the same tick.
     g.go(Page::Title);
     g.front = 0;
@@ -241,7 +286,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     g.tick(&key(Key::Start));
     assert_eq!(g.page, Page::Duel);
     g.tick(&Input { keys: vec![(0, Key::Right), (1, Key::Left)], ..Default::default() });
-    assert_eq!(g.picks.map(|p| p.id), [1, 3]);
+    assert_eq!(g.picks.map(|p| p.id), [1, 6]);
     g.draw(size)?;
     g.tick(&Input { keys: vec![(1, Key::Button(2)), (0, Key::Button(2))], ..Default::default() });
     assert_eq!(g.game.as_ref().unwrap().mode, Mode::Versus);
@@ -364,6 +409,7 @@ fn active_window_hits_a_late_approach_only_once() {
         f.tick(&pads(1, 0));
     }
     assert_eq!(f.players[1].hp, 100);
+    assert_eq!(f.tick(&pads(0, button::LEFT)), Event::None);
     assert_eq!(f.tick(&pads(0, button::LEFT)), Event::Hit);
     for _ in 0..14 {
         f.tick(&Input::default());
@@ -537,44 +583,77 @@ fn three_button_controls_and_four_button_alternative() {
         let mask = s.buttons(press);
         assert_eq!(Attack::command(mask, mask, RIGHT), Some(kind));
     }
-    s.change(4, 1);
+    s.change(7, 1);
     for p in [1, 2, 4, 8, RIGHT | 8, DOWN | 4] {
         assert_eq!(s.buttons(p), p);
     }
 }
 
 #[test]
-fn tapped_jump_lands_and_held_direction_repeats() {
+fn jump_height_is_decided_at_takeoff_and_holding_repeats() {
     use button::*;
-    let mut f = close(Mode::Versus);
-    let mut peak = 0f32;
-    for n in 0..100 {
-        f.tick(&pads(if n == 0 { UP } else { 0 }, 0));
-        let p = f.players[0];
-        assert_eq!(p.pos.y, 0.);
-        if n == 23 {
-            assert!((p.height() - 1.85).abs() < 0.01);
+    for (held, landing, apex) in [(1, 53, 1.9), (12, 53, 1.9), (13, 74, 4.45), (25, 74, 4.45)] {
+        let mut f = close(Mode::Versus);
+        let mut peak = 0f32;
+        for t in 1..=landing + 15 {
+            f.tick(&pads(if t <= held { UP } else { 0 }, 0));
+            let p = f.players[0];
+            assert_eq!(p.pos.y, 0.);
+            assert_eq!(p.height() > 0., t > 13 && t < landing);
+            peak = peak.max(p.height());
+            assert_eq!(p.action, if t < landing + 15 { Action::Jump } else { Action::Idle });
         }
-        if n >= 48 {
-            assert_eq!(p.action, Action::Idle);
-        }
-        if n > 23 {
-            assert!(p.height() <= peak);
-        }
-        peak = p.height();
+        assert!((peak - apex).abs() < 0.01);
     }
+    let mut f = close(Mode::Versus);
     let start = f.players[1].pos.x;
-    for _ in 0..51 {
+    for _ in 0..89 {
         f.tick(&pads(0, UP | RIGHT));
     }
-    assert_eq!(f.players[1].action, Action::Jump);
-    assert!(f.players[1].pos.x > start + 1.);
+    assert_eq!(f.players[1].air, 1);
+    assert!(f.players[1].pos.x > start + 2.);
     assert_eq!(f.players[1].height(), 0.);
-    for _ in 0..9 {
-        f.tick(&pads(UP, 0));
+}
+
+#[test]
+fn air_kick_only_contacts_when_the_target_is_in_reach() {
+    use button::*;
+    for (press, expected_hp) in [(25, 100), (55, 82)] {
+        let mut f = close(Mode::Versus);
+        for t in 1..=90 {
+            f.tick(&pads(
+                if t == press {
+                    2
+                } else if t < 20 {
+                    UP
+                } else {
+                    0
+                },
+                0,
+            ));
+            if t == press {
+                assert_eq!(f.players[0].action, Action::Attack(Attack::Leap));
+            }
+        }
+        assert_eq!(f.players[1].hp, expected_hp);
     }
-    f.tick(&pads(2, 0));
-    assert_eq!(f.players[0].action, Action::Attack(Attack::Leap));
+}
+
+#[test]
+fn zero_can_kick_but_cannot_jab_from_the_opening_distance() {
+    for (pad, expected_hp) in [(1, 100), (2, 86)] {
+        let mut f = Fight::new(Mode::Versus, [0, 7]);
+        f.phase = Phase::Play;
+        // Include the five ticks of hit stop before testing recovery.
+        for t in 0..=49 {
+            f.tick(&pads(if t == 0 { pad } else { 0 }, 0));
+            if t < 20 {
+                assert_eq!(f.players[1].hp, 100);
+            }
+        }
+        assert_eq!(f.players[1].hp, expected_hp);
+        assert_eq!(f.players[0].action, Action::Idle);
+    }
 }
 
 #[test]
@@ -599,7 +678,7 @@ fn round_settings_survive_restarts_and_untimed_play() {
     f.time = 0;
     f.goal = 3;
     f.armor = true;
-    f.wide = true;
+    f.camera = settings::Camera::Wide;
     for _ in 0..3700 {
         f.tick(&Input::default());
     }
@@ -612,7 +691,77 @@ fn round_settings_survive_restarts_and_untimed_play() {
             f.tick(&Input::default());
         }
         assert_eq!(f.wins, [round, 0]);
-        assert!(f.armor && f.wide);
+        assert!(f.armor && f.camera == settings::Camera::Wide);
         assert_eq!(f.time, 0);
     }
+}
+
+#[test]
+fn three_punches_can_chain_on_a_miss_or_a_block() {
+    for (gap, guard) in [(2.46, 0), (1.2, 4), (1.2, 0)] {
+        let mut f = close(Mode::Versus);
+        f.players[1].pos.x = f.players[0].pos.x + gap;
+        let mut sequence = Vec::new();
+        for t in 0..80 {
+            let p = if [0, 10, 22].contains(&t) { 1 } else { 0 };
+            f.tick(&pads(p, guard));
+            if let Action::Attack(a) = f.players[0].action
+                && sequence.last() != Some(&a)
+            {
+                sequence.push(a);
+            }
+        }
+        assert_eq!(sequence, [Attack::Strike, Attack::Hook, Attack::Lunge]);
+        if guard == 4 {
+            assert_eq!(f.players[1].hp, 100);
+        } else {
+            assert!(f.players[1].hp < 100);
+        }
+    }
+}
+
+#[test]
+fn versus_handicap_is_per_player_and_applies_on_every_round() {
+    let mut settings = settings::Settings::default();
+    settings.change(4, 1);
+    settings.change(5, -1);
+    assert_eq!(settings.health, [75, 25]);
+    for mode in [Mode::Arcade, Mode::Practice, Mode::Solo, Mode::Versus] {
+        let mut game = close(mode);
+        game.set_handicap(settings.health);
+        let expected = if mode == Mode::Versus { settings.health } else { [100, 100] };
+        assert_eq!(game.players.map(|p| p.hp), expected);
+        if mode == Mode::Versus {
+            game.time = 1;
+            assert_eq!(game.tick(&Input::default()), Event::Finish(0));
+            for _ in 0..150 {
+                game.tick(&Input::default());
+            }
+            assert_eq!(game.round, 2);
+            assert_eq!(game.players.map(|p| p.trailing_hp), expected);
+        }
+    }
+}
+
+#[test]
+fn early_arcade_opponent_spaces_then_engages_and_reacts_to_pressure() {
+    let mut f = Fight::new(Mode::Arcade, [0, 1]);
+    f.skill = 0;
+    f.phase = Phase::Play;
+    for _ in 0..130 {
+        f.tick(&Input::default());
+    }
+    assert!(f.players[1].pos.x > 1.5);
+    assert_eq!(f.players[0].hp, 100);
+    let mut press = fight::Fight::new(Mode::Arcade, [0, 1]);
+    press.skill = 0;
+    press.phase = Phase::Play;
+    for _ in 0..35 {
+        press.tick(&pads(button::RIGHT, 0));
+    }
+    assert_ne!(press.players[1].action, Action::Idle);
+    for _ in 0..600 {
+        f.tick(&Input::default());
+    }
+    assert!(f.players[0].hp < 100);
 }

@@ -77,7 +77,8 @@ pub struct Fight {
     pub limit: u16,
     pub goal: u8,
     pub armor: bool,
-    pub wide: bool,
+    pub camera: crate::settings::Camera,
+    health: [u8; 2],
     pub paused: bool,
     pub impact: Option<Impact>,
     pub round: u16,
@@ -128,7 +129,8 @@ fn contact(a: Player, b: Player) -> Option<(Attack, Move, Response)> {
         Action::Hang if !low => return None,
         _ => {}
     }
-    if b.height() > a.height() + 1.35 || (m.level == Level::High && crouching) || (low && airborne) {
+    let separation = a.height() - b.height();
+    if !(-1.35..=1.18).contains(&separation) || (m.level == Level::High && crouching) || (low && airborne) {
         return None;
     }
     let response = if m.level == Level::Grab {
@@ -161,7 +163,8 @@ impl Fight {
             limit: CLOCK,
             goal: 2,
             armor: false,
-            wide: false,
+            camera: Default::default(),
+            health: [100; 2],
             paused: false,
             previous: [0; 2],
             freeze: 0,
@@ -177,6 +180,15 @@ impl Fight {
             history: VecDeque::new(),
             replay: None,
             cpu: Default::default(),
+        }
+    }
+    pub fn set_handicap(&mut self, health: [u8; 2]) {
+        if self.mode == Mode::Versus {
+            self.health = health;
+            for (player, hp) in self.players.iter_mut().zip(health) {
+                player.hp = hp;
+                player.trailing_hp = hp;
+            }
         }
     }
     fn snapshot(&self) -> Snapshot {
@@ -284,7 +296,7 @@ impl Fight {
             self.score[i] = self.score[i].saturating_add(points);
             target.hp = target.hp.saturating_sub(damage).max(u8::from(self.mode == Mode::Practice));
             let stun = match kind {
-                Attack::Strike | Attack::Lunge | Attack::Low => 22,
+                Attack::Strike | Attack::Lunge | Attack::Low => 26,
                 _ => 30,
             };
             let push = if kind == Attack::Throw {
@@ -331,7 +343,8 @@ impl Fight {
         next.time = self.limit;
         next.goal = self.goal;
         next.armor = self.armor;
-        next.wide = self.wide;
+        next.camera = self.camera;
+        next.set_handicap(self.health);
         next.dummy = self.dummy;
         if next_round {
             next.wins = self.wins;

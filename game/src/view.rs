@@ -3,6 +3,8 @@ use crate::{
     Catalog, Pick,
     fight::{Action, Fight, Phase},
     model::Model,
+    player::{RECOVER, TAKEOFF},
+    settings::Camera,
 };
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
@@ -66,9 +68,12 @@ impl View {
             let sample = |action: Action, frame: u16| -> Result<_> {
                 // The takeoff and landing clips have grounded feet. The
                 // middle pose follows the simulation's arc for the rest of the jump.
-                let slot = match (action, frame) {
-                    (Action::Jump, 0..=7) => 20,
-                    (Action::Jump, 38..) => 22,
+                let landing = p.landing() - 1;
+                let recovery = if let Action::Attack(a) = action { a.recovery(p.fighter, frame) } else { None };
+                let slot = match (action, recovery) {
+                    (Action::Jump, _) if frame < TAKEOFF => 20,
+                    (Action::Jump, _) if frame >= landing => 22,
+                    (_, Some((slot, _))) => slot,
                     _ => action.slot(p.fighter),
                 };
                 let n = m
@@ -77,9 +82,11 @@ impl View {
                     .position(|c| c.slot == slot)
                     .with_context(|| format!("Missing motion {slot} in {}", m.file))?;
                 let len = m.clips[n].seconds;
-                let time = match (action, slot) {
-                    (Action::Jump, 20) => len * frame as f32 / 7.,
-                    (Action::Jump, 22) => len * (frame - 38) as f32 / 10.,
+                let time = match (action, slot, recovery) {
+                    (Action::Jump, 20, _) => len * frame as f32 / f32::from(TAKEOFF - 1),
+                    (Action::Jump, 21, _) => (f32::from(frame - TAKEOFF) / 60.).min(len),
+                    (Action::Jump, 22, _) => len * (frame - landing) as f32 / f32::from(RECOVER),
+                    (_, _, Some((_, fraction))) => fraction * len,
                     _ => action.time(p.fighter, frame, len),
                 };
                 Ok((n, time))
@@ -120,17 +127,25 @@ impl View {
         let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
         let end = if let Phase::Result(n) = f.phase { (n as f32 / 95.).min(1.) } else { 0. };
         let lift = shot.players.iter().map(|p| p.height()).fold(0f32, f32::max);
-        // Frame both players, leaving the upper part of the picture free for the HUD.
-        let jump = shot.players.iter().any(|p| p.air != 0);
-        let rise = if jump { lift * 1.35 } else { lift };
+        // Keep the horizon low and widen the shot smoothly for aerial play.
+        let rise = lift.max(0.);
         let distance =
-            ((gap + 2.55) / (aspect * 0.60)).max(height * 2.18 + gap * 0.22 + rise * 1.95) + edge * 2.5 + intro * 1.2;
-        let distance = if f.wide { distance * 1.25 } else { distance };
-        let angle = f.progress().map_or(0.40 * intro - 0.24 * end, |t| 0.53 - 0.83 * t);
+            ((gap + 2.15) / (aspect * 0.62)).max(height * 1.97 + gap * 0.13 + rise * 1.84) + edge * 2.5 + intro * 4.4;
+        let t = shot.ticks.saturating_sub(80) as f32;
+        let fade = (t / 45.).min(1.);
+        let (turn, zoom) = match f.camera {
+            Camera::Normal => (0., 1.),
+            Camera::Wide => (0., 1.25),
+            Camera::Player => (1.18 * fade, 1. + 0.09 * fade),
+            Camera::Rolling => ((t * 0.010).sin() * 0.74, 1. + 0.19 * (t * 0.005).sin().abs()),
+            Camera::Switch => (if f.round.is_multiple_of(2) { 0.41 * fade } else { -0.41 * fade }, 1.),
+        };
+        let distance = distance * zoom;
+        let angle = f.progress().map_or(0.92 * intro + turn - 0.24 * end, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
-        let eye =
-            xyz(mid + orbit * distance, height * 0.56 + rise * 0.48 + 0.10 * distance + intro * 1.25 - edge * 0.73);
-        let mut scene = self.show(eye, xyz(mid, height * 0.54 + rise * 0.53 - edge * 0.8), &at, shot.ticks);
+        let center = height * 0.56 + rise * 0.54 - edge * 0.8;
+        let eye = xyz(mid + orbit * distance, center - 0.24 + intro * 5.2 + edge * 0.6);
+        let mut scene = self.show(eye, xyz(mid, center), &at, shot.ticks);
         if let Some(hit) = shot.impact {
             let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
             let pulse = (1. - hit.age as f32 / 10.).max(0.);
@@ -142,31 +157,60 @@ impl View {
         Ok(scene)
     }
 
-    pub fn lineup(
+    /// Put the two unskinned busts on a common plane in the UI safe area.
+    /// A shallow field of view keeps both portraits front-facing off axis.
+    pub fn portraits(
         &mut self,
         data: &Catalog,
         picks: [Pick; 2],
-        arena: usize,
-        tick: u32,
+        locked: [bool; 2],
+        ticks: [u32; 2],
         aspect: f32,
-        both: bool,
+        duel: bool,
     ) -> Result<()> {
-        self.stage(data, arena, tick)?;
-        let positions = if both { [Vec2::new(-1.55, 0.), Vec2::new(1.55, 0.)] } else { [Vec2::ZERO; 2] };
-        let count = if both { 2 } else { 1 };
-        let mut height = 2.2f32;
-        for i in 0..count {
-            let model = self.load(i + 1, &data.model(picks[i]).file)?;
-            height = height.max(model.standing_height);
-            let spin = (tick as f32 * 0.016).sin() * 0.17;
-            let yaw = if both { if i == 0 { 0.83 + spin } else { -0.83 - spin } } else { 0.52 + spin };
-            let mat = Mat4::from_translation(xyz(positions[i], 0.)) * Mat4::from_rotation_y(yaw);
-            let seconds = model.clips[0].seconds.max(0.01);
-            model.pose(mat, Some(0), (tick as f32 / 60.) % seconds)?;
+        let units = (aspect * 540. / 960.).min(1.);
+        let mut scene = Scene::new([0., 0., 4000.], [0., 0., 0.], 2. * (270f32 / 4000.).atan());
+        scene.background = Some([24, 32, 43]);
+        scene.clip = [3000., 5000.];
+        scene.ambient = [0.82, 0.85, 0.89];
+        scene.lights[0] = Light { toward: [0.34, 0.75, 0.56], color: [0.45, 0.43, 0.42] };
+        scene.lights[1] = Light { toward: [-0.87, 0.28, -0.4], color: [0.29, 0.36, 0.48] };
+        for (i, pick) in picks.into_iter().enumerate().take(if duel { 2 } else { 1 }) {
+            let tick = ticks[i];
+            let dir = if i == 0 { 1. } else { -1. };
+            let angle = if locked[i] { 0. } else { dir * (0.45 + tick as f32 * 0.021) };
+            let anchor = Vec3::new(-245. * dir, 64., 0.);
+            let model = if pick.id < crate::STANDARD {
+                let m = self.load(i + 1, data.portrait(pick.id)?)?;
+                // Each bust has a different origin relative to its shoulders.
+                let (center, scale) = [
+                    (-0.55, 82.),
+                    (0.64, 46.),
+                    (-0.73, 70.),
+                    (-0.57, 69.),
+                    (0.18, 69.),
+                    (0.65, 69.),
+                    (0.15, 62.),
+                    (0.44, 74.),
+                ][pick.id];
+                let mat = Mat4::from_scale(Vec3::splat(units))
+                    * Mat4::from_translation(anchor)
+                    * Mat4::from_rotation_y(angle)
+                    * Mat4::from_scale(Vec3::splat(scale))
+                    * Mat4::from_translation(Vec3::new(0., -center, 0.));
+                m.pose(mat, None, 0.)?;
+                m
+            } else {
+                let m = self.load(i + 1, &data.model(pick).file)?;
+                let mat = Mat4::from_scale(Vec3::splat(units))
+                    * Mat4::from_translation(anchor - Vec3::Y * 110.)
+                    * Mat4::from_rotation_y(angle)
+                    * Mat4::from_scale(Vec3::splat(215. / m.standing_height));
+                m.pose(mat, Some(0), (tick as f32 / 60.) % m.clips[0].seconds.max(0.01))?;
+                m
+            };
+            scene.meshes.extend(model.meshes());
         }
-        let d = (height * 3.45).max(5.8 / (aspect * 0.59));
-        let center = height * 0.265;
-        let scene = self.show(Vec3::new(0., center + 0.48, d), Vec3::new(0., center, 0.), &positions[..count], tick);
         scene::show(Some(scene));
         Ok(())
     }

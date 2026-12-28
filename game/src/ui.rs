@@ -82,135 +82,220 @@ impl Canvas {
             }
         }
     }
-    fn option_line(&mut self, y: f32, text: &str, on: bool, clock: u32) {
-        let accent = if on { WHITE } else { [134, 163, 204, 255] };
-        if on {
-            let delta = 4. * (clock as f32 * 0.10).sin();
-            self.ribbon([349., y - 16., 253., 32.], 8., [17, 60, 102, 233]);
-            self.text(373. + delta, y, 18., ">", CYAN, Align::Center);
-            self.text(587. - delta, y, 18., "<", CYAN, Align::Center);
+    fn sprite(&mut self, texture: u32, src: [f32; 4], dest: [f32; 4], tint: Color) {
+        self.list.push(Draw::Image { texture, at: self.at(dest), from: src.map(|v| v / 256.), tint });
+    }
+    // Both font pages use ASCII order. The system font is twice as wide.
+    fn letters(&mut self, x: f32, y: f32, text: &str, size: [f32; 2], wide: bool, tint: Color) {
+        let [w, h] = size;
+        let cell = if wide { 16. } else { 8. };
+        let start = x - text.len() as f32 * w * 0.5;
+        for (i, b) in text.bytes().enumerate() {
+            if !(33..=95).contains(&b) {
+                continue;
+            }
+            let (n, cols) = if wide { (b - 32, 16) } else { (b, 32) };
+            self.sprite(
+                if wide { 6 } else { 5 },
+                [f32::from(n % cols) * cell, f32::from(n / cols) * 16., cell, 16.],
+                [start + i as f32 * w, y - h * 0.5, w, h],
+                tint,
+            );
         }
-        self.center(y + 2., 22., text, DARK);
-        self.center(y, 22., text, accent);
+    }
+    fn crest(&mut self, id: usize, x: f32, y: f32, w: f32) {
+        if id < crate::STANDARD {
+            let cell = [0, 1, 2, 3, 4, 7, 6, 5][id];
+            self.sprite(
+                30 + id as u32,
+                [40. * (cell % 6) as f32, 64. + 24. * (cell / 6) as f32, 40., 24.],
+                [x - w * 0.5, y - w * 0.3, w, w * 0.6],
+                [255; 4],
+            );
+        } else {
+            self.letters(x, y, NAMES[id], [w / 4., w * 0.3], false, WHITE);
+        }
+    }
+    fn option_line(&mut self, y: f32, text: &str, on: bool, clock: u32) {
+        let pulse = 231. + 24. * (clock as f32 * 0.105).cos();
+        let tint = if on { [pulse as u8, pulse as u8, 255, 255] } else { [120, 135, 178, 214] };
+        self.letters(480., y + 2., text, [17., 30.], false, [0, 0, 0, 255]);
+        self.letters(480., y, text, [17., 30.], false, tint);
     }
     fn title(&mut self, g: &Divide) {
-        self.rect(self.screen(), DARK);
+        self.rect(self.screen(), [0, 0, 0, 255]);
         self.image(2, self.screen());
-        self.rect(self.screen(), [0, 6, 18, 94]);
         if g.page == Page::Options {
-            self.center(55., 32., "OPTIONS", WHITE);
-            self.rect([217., 90., 526., 346.], [2, 12, 31, 205]);
+            self.sprite(4, [0., 0., 256., 24.], [210., 29., 540., 51.], [255; 4]);
+            self.rect([205., 90., 550., 385.], [0, 0, 0, 162]);
             for (i, name) in crate::settings::ITEMS.iter().enumerate() {
-                let y = 116. + i as f32 * 42.;
+                let y = 108. + i as f32 * 31.;
                 let on = g.option == i;
-                if on {
-                    self.ribbon([225., y - 18., 500., 36.], 9., [18, 64, 108, 251]);
-                    self.ribbon([225., y - 18., 4., 36.], 9., CYAN);
-                }
-                self.text(257., y, 19., *name, if on { WHITE } else { FAINT }, Align::Left);
                 let val = g.options.value(i);
-                if !val.is_empty() {
-                    self.text(
-                        695.,
-                        y,
-                        19.,
-                        if on { format!("<  {val}  >") } else { val },
-                        if on { GOLD } else { CYAN },
-                        Align::Right,
-                    );
+                let tint = if on { [255; 4] } else { [134, 152, 195, 220] };
+                if val.is_empty() {
+                    self.letters(480., y, name, [14., 26.], false, tint);
+                } else {
+                    self.letters(464. - name.len() as f32 * 7., y, name, [14., 26.], false, tint);
+                    self.letters(500. + val.len() as f32 * 7., y, &val, [14., 26.], false, tint);
+                }
+                if on {
+                    self.letters(246., y, ">", [16., 25.], false, WHITE);
+                    self.letters(714., y, "<", [16., 25.], false, WHITE);
                 }
             }
-            self.center(481., 16., "Up / Down   Select      Left / Right   Change      Esc   Done", WHITE);
+            self.letters(480., 501., "LEFT / RIGHT   CHANGE       ESC   BACK", [10., 17.], false, WHITE);
             return;
         }
-        self.image(1, [254., -5., 452., 311.]);
-        self.rect([328., 304., 304., 158.], [2, 9, 23, 186]);
+        self.image(1, [192., -19., 576., 396.]);
+        self.sprite(6, [0., 224., 181., 16.], [317., 344., 326., 26.], [255; 4]);
         if g.page == Page::Title {
             for (i, item) in crate::FRONT.iter().enumerate() {
-                self.option_line(327. + i as f32 * 37., item, g.front == i, g.clock);
+                self.option_line(392. + 38. * i as f32, item, g.front == i, g.clock);
             }
-            self.center(500., 15., "Enter   Select        I   Demo        K   Quick fight", WHITE);
         } else {
             for (i, &mode) in crate::EXTRAS.iter().enumerate() {
-                self.option_line(345. + i as f32 * 39., MENU[mode], g.extra == i, g.clock);
+                self.option_line(392. + 38. * i as f32, MENU[mode], g.extra == i, g.clock);
             }
-            self.center(500., 15., "Enter   Select        Esc   Back", FAINT);
         }
+    }
+    fn circuit(&mut self, dest: [f32; 4]) {
+        let [x, y, w, h] = dest;
+        self.rect(dest, [0, 0, 0, 255]);
+        let w = (x + w).min(960.) - x.max(0.);
+        let h = (y + h).min(540.) - y.max(0.);
+        let x = x.max(0.);
+        let y = y.max(0.);
+        self.list.push(Draw::Image {
+            texture: 3,
+            at: self.at([x, y, w, h]),
+            from: [x / 960., y / 540., w / 960., h / 540.],
+            tint: [255; 4],
+        });
     }
     fn select(&mut self, g: &Divide, side: usize) {
         let duel = g.page == Page::Duel;
-        let briefing = g.page == Page::Briefing;
-        self.header(
-            if briefing { "NEXT MATCH" } else { "SELECT FIGHTER" },
-            if briefing { format!("ARCADE    {:02} / 10", g.bout + 1) } else { MENU[g.cursor].to_string() },
-        );
-        if duel || briefing {
-            for (i, p) in g.picks.iter().enumerate() {
-                let x = if i == 0 { 209. } else { 751. };
-                let color = if i == 0 { CYAN } else { GOLD };
-                self.ribbon([x - 131., 325., 254., 42.], 8., NAVY);
-                let tag = if briefing && i == 1 {
-                    "CPU"
-                } else if i == 0 {
-                    "P1"
-                } else {
-                    "P2"
-                };
-                let suffix = if g.locked[i] { "  OK".into() } else { format!("  0{}", p.costume + 1) };
-                self.text(x, 346., 22., format!("{tag}  {}{suffix}", NAMES[p.id]), color, Align::Center);
+        // The two windows cut through the circuit board to the live models.
+        let [sx, sy, sw, sh] = self.screen();
+        for box_ in [
+            [sx, sy, sw, 86. - sy],
+            [sx, 326., sw, sh + sy - 326.],
+            [sx, 86., 55. - sx, 240.],
+            [415., 86., if duel { 130. } else { sw + sx - 415. }, 240.],
+            [905., 86., sw + sx - 905., 240.],
+        ] {
+            self.circuit(box_);
+        }
+        self.letters(480., 45., "PLAYER SELECT", [26., 27.], true, WHITE);
+        for i in 0..if duel { 2 } else { 1 } {
+            let x = 55. + 490. * i as f32;
+            let player = if duel { i } else { side };
+            let p = g.picks[player];
+            let tint = if player == 0 { WHITE } else { [255, 141, 81, 255] };
+            let tag = if player == 0 {
+                "1P"
+            } else if duel {
+                "2P"
+            } else {
+                "CPU"
+            };
+            self.letters(if i == 0 { x + 38. } else { x + 322. }, 60., tag, [23., 23.], true, tint);
+            let c = if g.locked[player] { GOLD } else { [164, 178, 211, 255] };
+            for line in
+                [[x - 2., 84., 364., 2.], [x - 2., 326., 364., 2.], [x - 2., 86., 2., 240.], [x + 360., 86., 2., 240.]]
+            {
+                self.rect(line, c);
             }
-            self.ribbon([430., 188., 89., 59.], 11., NAVY);
-            self.center(217., 38., "VS", WHITE);
+            let name = NAMES[p.id];
+            self.rect([x, 86., 22. + 20. * name.len() as f32, 34.], [0, 0, 0, 138]);
+            self.letters(x + 12. + 10. * name.len() as f32, 104., name, [20., 20.], true, [94, 255, 116, 255]);
+            if g.locked[player] {
+                self.letters(x + 303., 305., "READY", [15., 22.], false, GOLD);
+            } else if p.costume == 1 {
+                self.letters(x + 304., 305., "2P COLOR", [12., 20.], false, WHITE);
+            }
+        }
+        if duel {
+            self.letters(480., 193., "VS", [37., 33.], true, WHITE);
         } else {
-            let p = g.picks[side];
-            let tag = if side == 1 { "CPU" } else { "P1" };
-            self.ribbon([309., 326., 332., 42.], 8., NAVY);
-            self.center(347., 21., format!("{tag}   {}    SUIT 0{}", NAMES[p.id], p.costume + 1), CYAN);
+            let pick = g.picks[side];
+            self.crest(pick.id, 709., 176., 145.);
+            self.letters(709., 254., MENU[g.cursor], [15., 24.], false, WHITE);
+            self.letters(709., 293., "UP / DOWN   COLOR", [11., 17.], false, FAINT);
         }
-        if briefing {
-            self.rect([155., 391., 650., 76.], NAVY);
-            for k in 0..10 {
-                let x = 178. + 61. * k as f32;
-                let color = if k == g.bout {
-                    GOLD
-                } else if k < g.bout {
-                    CYAN
-                } else {
-                    FAINT
-                };
-                self.ribbon([x, 411., 48., 6.], 2., color);
-                self.text(x + 24., 439., 17., format!("{:02}", k + 1), color, Align::Center);
-            }
-            self.footer("Enter   Start match       Esc   Choose another fighter");
-            return;
+        if duel || g.cursor == 0 {
+            let left = crate::SELECT_TICKS.saturating_sub(g.clock);
+            self.letters(
+                480.,
+                291.,
+                &format!("{:02}", left.div_ceil(60)),
+                [27., 27.],
+                true,
+                if left < 600 { GOLD } else { WHITE },
+            );
         }
-        self.rect([25., 380., 910., 102.], NAVY);
-        for (i, name) in NAMES.iter().enumerate() {
-            let x = 39. + 81. * i as f32;
+        let count = g.roster();
+        let width = 888. / count as f32;
+        for i in 0..count {
+            let center = 36. + (i as f32 + 0.5) * width;
+            let x = center - width * 0.5 + 3.;
             let a = g.picks[side].id == i;
             let b = duel && g.picks[1].id == i;
+            let frame = if a {
+                [65, 124, 255, 255]
+            } else if b {
+                [255, 96, 52, 255]
+            } else {
+                [66, 71, 81, 255]
+            };
+            self.rect([x, 349., width - 6., 102.], frame);
             self.rect(
-                [x, 388., 73., 86.],
-                if a {
-                    CYAN
-                } else if b {
-                    GOLD
-                } else {
-                    [41, 67, 95, 255]
-                },
+                [x + 2., 351., width - 10., 98.],
+                if i >= crate::STANDARD { [72, 85, 109, 255] } else { [11, 14, 23, 255] },
             );
-            self.rect([x + 3., 391., 67., 59.], if i >= 8 { [71, 97, 128, 255] } else { DARK });
-            self.image(11 + i as u32, [x + 1., 391., 71., 58.]);
-            if a && b {
-                self.rect([x, 449., 73., 25.], GOLD);
+            let w = (width - 8.).min(104.);
+            self.image(11 + i as u32, [center - w * 0.5, 400. - w * 0.42, w, w * 0.84]);
+            if a {
+                self.rect([x, 349., width - 6., 102.], [15, 52, 251, 68]);
             }
-            self.text(x + 36., 462., 14., *name, if a || b { DARK } else { WHITE }, Align::Center);
+            if b {
+                self.rect([x, 349., width - 6., 102.], [239, 35, 25, 75]);
+                self.rect([x, 445., width - 6., 6.], [255, 96, 52, 255]);
+            }
+            self.crest(i, center, 483., width * 0.75);
         }
-        self.footer(if duel {
-            "P1   A / D   V to lock      P2   Left / Right   Period to lock      Esc   Back"
-        } else {
-            "Left / Right   Fighter     Up / Down   Costume     Enter   Confirm     Esc   Back"
-        });
+    }
+    fn briefing(&mut self, g: &Divide) {
+        self.rect(self.screen(), [0, 14, 77, 175]);
+        self.letters(480., 70., "ARCADE ROUTE", [28., 30.], true, WHITE);
+        for (i, p) in g.picks.iter().enumerate() {
+            let x = 165. + 630. * i as f32;
+            self.rect([x - 105., 144., 210., 230.], [3, 11, 28, 217]);
+            self.image(11 + p.id as u32, [x - 99., 150., 198., 165.]);
+            self.letters(x, 344., NAMES[p.id], [22., 24.], true, WHITE);
+        }
+        self.letters(480., 175., &format!("STAGE {:02}", g.bout + 1), [18., 26.], true, GOLD);
+        self.letters(480., 248., "VS", [37., 40.], true, WHITE);
+        self.letters(480., 333., &format!("SCORE {:07}", g.arcade_score), [13., 23.], false, WHITE);
+        self.rect([120., 438., 720., 3.], FAINT);
+        for k in 0..crate::STAGES {
+            let x = 120. + k as f32 * 80.;
+            let color = if k == g.bout {
+                GOLD
+            } else if k < g.bout {
+                CYAN
+            } else {
+                FAINT
+            };
+            let r = if k == g.bout { 20. + 3. * (g.clock as f32 * 0.12).sin() } else { 14. };
+            self.list.push(Draw::Polygon {
+                corners: [[x - r, 439.], [x, 439. - r], [x + r, 439.], [x, 439. + r]]
+                    .map(|[a, b]| [self.x + a * self.scale, self.y + b * self.scale])
+                    .to_vec(),
+                color,
+            });
+            self.letters(x, 483., &format!("{:02}", k + 1), [12., 19.], false, color);
+        }
     }
     fn guide(&mut self, f: &Fight, classic: bool) {
         let id = f.players[0].fighter;
@@ -289,38 +374,45 @@ impl Canvas {
             let left = i == 0;
             let dir = if left { 1. } else { -1. };
             let color = if left { CYAN } else { GOLD };
-            let x = if left { 35. } else { 556. };
-            self.ribbon([x - 4., 20., 377., 55.], dir * 10., NAVY);
-            self.ribbon([x, 25., 369., 16.], dir * 4., [102, 45, 54, 255]);
-            let hp = 369. * f32::from(p.hp) * 0.01;
-            let trail = 369. * f32::from(p.trailing_hp) * 0.01;
+            let x = if left { 87. } else { 528. };
+            let width = 345.;
+            self.rect([x - 3., 23., width + 6., 22.], DARK);
+            self.rect([x - 2., 24., width + 4., 20.], [213, 217, 189, 255]);
+            self.rect([x, 26., width, 16.], [55, 25, 35, 255]);
+            let trail = width * f32::from(p.trailing_hp) / 100.;
+            let hp = width * f32::from(p.hp) / 100.;
             if trail > hp {
-                self.ribbon([if left { x + 369. - trail } else { x }, 25., trail, 16.], dir * 4., [250, 123, 88, 255]);
+                self.rect([if left { x + width - trail } else { x }, 26., trail, 16.], [233, 83, 40, 255]);
             }
-            let color = if p.hp <= 20 { [255, 80, 59, 255] } else { color };
             if hp > 0. {
-                self.ribbon([if left { x + 369. - hp } else { x }, 25., hp, 16.], dir * 4., color);
+                let start = if left { x + width - hp } else { x };
+                let colors = if p.hp > 20 {
+                    [[255, 249, 161, 255], [255, 198, 37, 255], [193, 117, 15, 255], [115, 61, 13, 255]]
+                } else {
+                    [[255, 195, 121, 255], [255, 97, 54, 255], [187, 28, 17, 255], [85, 18, 16, 255]]
+                };
+                for (j, shade) in colors.into_iter().enumerate() {
+                    self.rect([start, 26. + j as f32 * 4., hp, 4.], shade);
+                }
             }
-            for k in 1..10 {
-                self.ribbon([x + 36.9 * k as f32, 25., 1., 16.], dir * 4., NAVY);
-            }
-            let edge = if left { x + 4. } else { x + 365. };
+            self.crest(p.fighter, if left { 43. } else { 917. }, 51., 68.);
+            let edge = if left { x } else { x + width };
             let align = if left { Align::Left } else { Align::Right };
-            self.text(edge, 58., 20., NAMES[p.fighter], WHITE, align);
             for k in 0..f.goal {
-                let x = if left { x + 350. - k as f32 * 16. } else { x + 8. + k as f32 * 16. };
-                self.ribbon([x, 52., 11., 11.], dir * 3., if k < f.wins[i] { color } else { [70, 83, 101, 255] });
+                let at = if left { x + width - 17. - k as f32 * 19. } else { x + k as f32 * 19. };
+                self.ribbon([at, 50., 13., 11.], 3. * dir, if k < f.wins[i] { GOLD } else { [160, 175, 196, 235] });
             }
-            if !f.armor && f.mode != Mode::Practice {
-                self.text(x + 184., 58., 17., format!("{:07}", f.score[i]), color, Align::Center);
+            if f.mode != Mode::Practice {
+                self.rect([if left { x } else { x + width - 108. }, 46., 108., 20.], [0, 0, 0, 163]);
+                self.letters(edge + dir * 54., 56., &format!("{:08}", f.score[i]), [12., 16.], false, WHITE);
             }
             if f.armor {
                 for (zone, n) in p.armor.into_iter().enumerate() {
-                    let x = x + 118. + zone as f32 * 48.;
-                    self.text(x, 58., 13., ["H", "M", "L"][zone], FAINT, Align::Left);
-                    self.rect([x + 10., 55., 27., 6.], [105, 51, 54, 255]);
+                    let at = x + (if left { 110. } else { 96. }) + zone as f32 * 46.;
+                    self.letters(at + 7., 56., ["H", "M", "L"][zone], [10., 15.], false, WHITE);
+                    self.rect([at + 15., 53., 27., 7.], [104, 39, 23, 255]);
                     self.rect(
-                        [x + 10., 55., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 6.],
+                        [at + 15., 53., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 7.],
                         if n <= 10 { [255, 120, 67, 255] } else { color },
                     );
                 }
@@ -356,14 +448,13 @@ impl Canvas {
                 self.text(edge, 99., 17., text, color, align);
             }
         }
-        self.rect([428., 13., 104., 68.], NAVY);
+        self.rect([441., 22., 78., 41.], [4, 8, 19, 245]);
         let time = if f.mode == Mode::Practice || f.limit == 0 {
             "--".to_owned()
         } else {
             format!("{:02}", f.time.div_ceil(60))
         };
-        self.center(37., 35., time, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
-        self.center(67., 13., format!("ROUND {}", f.round), FAINT);
+        self.letters(480., 42., &time, [33., 33.], true, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
         self.y = margin;
         if f.paused {
             self.rect(self.screen(), [3, 6, 15, 165]);
@@ -386,27 +477,33 @@ impl Canvas {
         }
         match f.phase {
             Phase::Ready(t) => {
-                let label = if t <= 22 { "FIGHT".into() } else { format!("ROUND {}", f.round) };
-                self.ribbon([333., 218., 286., 64.], 13., NAVY);
-                self.center(249., 37., label, GOLD);
+                let row = if t <= 22 { 2. } else { 1. };
+                let scale = if t <= 22 { 1. + 0.18 * f32::from(t) / 22. } else { 1. };
+                self.sprite(
+                    7,
+                    [0., row * 64., 256., 64.],
+                    [480. - 204. * scale, 250. - 54. * scale, 408. * scale, 108. * scale],
+                    [255; 4],
+                );
             }
             Phase::Result(n) => {
-                let label = if f.winner().is_none() {
-                    "DRAW".into()
-                } else if n < 45 {
-                    if f.ring_out {
-                        "RING OUT"
-                    } else if f.time == 0 && f.limit != 0 {
-                        "TIME UP"
-                    } else {
-                        "K.O."
-                    }
-                    .into()
+                let (page, row) = if f.winner().is_none() {
+                    (8, 0.)
+                } else if n >= 45 {
+                    (9, 2.)
+                } else if f.ring_out {
+                    (9, 0.)
+                } else if f.time == 0 && f.limit != 0 {
+                    (9, 1.)
                 } else {
-                    format!("{} WINS", NAMES[f.players[f.winner().unwrap_or_default()].fighter])
+                    (8, 3.)
                 };
-                self.ribbon([293., 210., 360., 65.], 14., NAVY);
-                self.center(242., 36., label, GOLD);
+                self.sprite(page, [0., 64. * row, 256., 64.], [264., 187., 432., 108.], [255; 4]);
+                if n >= 45
+                    && let Some(winner) = f.winner()
+                {
+                    self.letters(480., 324., NAMES[f.players[winner].fighter], [26., 28.], true, WHITE);
+                }
                 if f.finished() && n >= 45 && f.mode != Mode::Demo {
                     self.footer(if f.mode == Mode::Arcade && f.wins[0] == f.goal {
                         "Enter   Advance       I   Replay"
@@ -418,7 +515,7 @@ impl Canvas {
             _ => {}
         }
         let caption = match f.mode {
-            Mode::Arcade => format!("ARCADE   {:02} / 10", g.bout + 1),
+            Mode::Arcade => return,
             Mode::Practice => {
                 if let Action::Attack(a) = f.players[0].action {
                     let m = a.motion(f.players[0].fighter);
@@ -478,7 +575,8 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> 
     let mut s = Canvas { scale, x: (w - 960. * scale) * 0.5, y: (h - 540. * scale) * 0.5, list: vec![] };
     match g.page {
         Page::Title | Page::Mode | Page::Options => s.title(g),
-        Page::Duel | Page::Briefing => s.select(g, 0),
+        Page::Duel => s.select(g, 0),
+        Page::Briefing => s.briefing(g),
         Page::Select(i) => s.select(g, i),
         Page::Battle => {
             if let Some(f) = &g.game {

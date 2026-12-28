@@ -46,7 +46,7 @@ pub struct Move {
 // Both costumes share pose indices. Throws use the common reaching pose.
 #[rustfmt::skip]
 const MOTIONS: [[(u16,u16);11];COUNT] = [
-    [(130,9),(186,10),(165,13),(139,10),(201,5),(133,12),(194,18),(174,5),(182,11),(189,21),(203,10)],
+    [(130,9),(141,14),(165,13),(139,10),(201,5),(133,12),(194,18),(174,5),(182,11),(189,21),(203,10)],
     [(130,7),(140,10),(145,10),(167,6),(207,13),(149,7),(194,12),(166,10),(213,11),(215,15),(206,7)],
     [(128,7),(130,9),(155,9),(138,15),(213,5),(136,7),(198,9),(129,4),(148,16),(194,13),(184,5)],
     [(140,5),(164,7),(158,9),(198,9),(201,5),(143,5),(181,11),(142,8),(206,13),(203,13),(215,7)],
@@ -127,11 +127,14 @@ impl Attack {
         }
     }
 
-    // Only confirmed hits can link. A second light changes hands automatically.
-    pub fn link(self, next: Self, count: u8) -> Option<Self> {
+    // The jab string can continue on a miss or block. Other cancels
+    // require a hit. The hit count is independent of the input sequence.
+    pub fn link(self, next: Self, count: u8, confirmed: bool) -> Option<Self> {
         use Attack::*;
         match (self, next) {
-            (Strike, Strike) if count == 1 => Some(Hook),
+            (Strike, Strike) => Some(Hook),
+            (Hook, Strike) => Some(Lunge),
+            _ if !confirmed => None,
             (Strike | Lunge | Low, Kick | Hook | Drive) if count == 1 => Some(next),
             (Strike | Lunge | Low | Hook | Kick | Drive, Power | Sweep | Arc | Special) if count < 3 => Some(next),
             (Hook, Kick | Drive) if count < 3 => Some(next),
@@ -139,11 +142,37 @@ impl Attack {
         }
     }
 
+    // These attack clips finish with a limb extended. The adjacent motion
+    // starts in that pose and ends back in stance. Other clips are complete.
+    pub fn recovery(self, id: usize, frame: u16) -> Option<(u16, f32)> {
+        const PAIRS: [&[u16]; COUNT] = [
+            &[130, 141, 165, 139, 201, 174, 182, 189],
+            &[130, 140, 213],
+            &[128, 130, 155, 138, 213, 136],
+            &[140, 164, 158, 201, 181, 142],
+            &[116, 139, 153, 157, 201, 134],
+            &[132, 136, 147, 160, 201, 153],
+            &[139, 137, 143, 188, 172],
+            &[135, 159, 143, 201, 141, 133, 168],
+            &[151, 159, 141, 213, 134, 179],
+            &[159, 132, 161],
+            &[130, 143],
+        ];
+        let m = self.motion(id);
+        let start = m.startup + m.active;
+        if frame < start || !PAIRS[id].contains(&m.slot) {
+            return None;
+        }
+        let progress = f32::from(frame - start) / f32::from(m.duration - start);
+        Some((m.slot + 1, progress.min(1.)))
+    }
+
     pub fn motion(self, id: usize) -> Move {
         use Level::*;
         let (slot, peak) = if self == Self::Throw { (72, 7) } else { MOTIONS[id][self as usize] };
         let (start, end, active, distance, width, base, travel, level, knockdown) = match self {
             Self::Strike => (9, 23, 3, 1.56, 0.43, 9, 0.11, High, false),
+            Self::Kick if id == 0 => (20, 44, 4, 1.94, 0.49, 14, 0.56, Mid, false),
             Self::Kick => (15, 34, 4, 1.83, 0.49, 14, 0.18, Mid, false),
             Self::Power => (23, 48, 4, 1.94, 0.43, 24, 0.44, Mid, true),
             Self::Sweep => (19, 41, 5, 1.79, 0.94, 16, 0.22, Low, true),
