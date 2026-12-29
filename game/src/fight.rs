@@ -1,11 +1,12 @@
-//! Matches by the disc's rules, 30 steps a second; the picture is drawn between two steps. Both fighters' blows use the
-//! same step.
+//! Matches by the disc's rules, 30 steps a second; the picture is drawn between two steps. All blows use the
+//! same step. Three or four fighters are this game's own: each of them fights one other by the same rules, and its blows
+//! hit every opponent they reach.
 use crate::{
     cpu::Cpu,
-    player::{ARMOR, EDGE, FULL, Player, Reaction, Ring, facing, heading},
+    player::{ARMOR, EDGE, FULL, MOST, Player, Reaction, Ring, facing, heading},
     rules::{Clip, Move, Rules, Throw, UNIT, pad},
 };
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
 use kumite_sdk::{Input, Key, button::*};
 use std::{collections::VecDeque, rc::Rc};
@@ -27,6 +28,8 @@ pub enum Mode {
     Versus,
     Practice,
     Demo,
+    /// Up to four, here or in a room.
+    Party,
 }
 
 #[derive(Clone, Copy)]
@@ -58,6 +61,7 @@ pub enum Response {
 #[derive(Clone, Copy)]
 pub struct Hold {
     pub by: usize,
+    pub on: usize,
     id: u16,
     pub throw: usize,
     walk: Option<(Vec2, i32, u16)>,
@@ -80,12 +84,13 @@ pub struct Shot {
 
 /// Only the last two seconds of the round are kept. The replay reads
 /// snapshots without re-running gameplay, input handling or audio.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct Snapshot {
-    pub players: [Player; 2],
+    pub players: Vec<Player>,
     pub impact: Option<Impact>,
-    pub hold: Option<Hold>,
-    pub shots: [Option<Shot>; 2],
+    /// The throws, each at its thrower's place.
+    pub holds: Vec<Option<Hold>>,
+    pub shots: Vec<Option<Shot>>,
     /// From the player on the left of the screen to the other.
     pub axis: Vec2,
     /// How far the picture is from the last step to this one.
@@ -95,11 +100,17 @@ pub struct Snapshot {
 
 pub struct Fight {
     pub mode: Mode,
-    pub rules: [Rc<Rules>; 2],
-    pub throws: [Rc<Vec<Throw>>; 2],
-    pub players: [Player; 2],
-    pub wins: [u8; 2],
-    pub score: [u32; 2],
+    pub rules: Vec<Rc<Rules>>,
+    /// Of each fighter on each.
+    pub throws: Vec<Vec<Rc<Vec<Throw>>>>,
+    pub players: Vec<Player>,
+    /// The first and the third fight the others.
+    pub teams: bool,
+    /// The seats people play in a [`Mode::Party`].
+    pub humans: usize,
+    /// Of each side.
+    pub wins: Vec<u8>,
+    pub score: [u32; MOST],
     pub phase: Phase,
     pub time: u16,
     pub limit: u16,
@@ -109,8 +120,8 @@ pub struct Fight {
     health: [u8; 2],
     pub paused: bool,
     pub impact: Option<Impact>,
-    pub hold: Option<Hold>,
-    pub shots: [Option<Shot>; 2],
+    pub holds: Vec<Option<Hold>>,
+    pub shots: Vec<Option<Shot>>,
     pub round: u16,
     pub ticks: u32,
     pub feedback: Option<(usize, Response, i32, u8)>,
@@ -120,16 +131,16 @@ pub struct Fight {
     axis: Vec2,
     history: VecDeque<Snapshot>,
     replay: Option<usize>,
-    pads: [Vec<u16>; 2],
-    latched: [u16; 2],
-    before: [u16; 2],
+    pads: Vec<Vec<u16>>,
+    latched: [u16; MOST],
+    before: [u16; MOST],
     pub ring_out: bool,
     quiet: u16,
-    seed: u32,
-    cpu: [Cpu; 2],
+    pub seed: u32,
+    cpu: [Cpu; MOST],
 }
 
-#[derive(PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Event {
     None,
     Hit,
@@ -138,6 +149,13 @@ pub enum Event {
     Finish(usize),
     Continue,
     Leave,
+}
+
+impl Event {
+    /// The later of two in one step.
+    fn or(self, later: Self) -> Self {
+        if later == Self::None { self } else { later }
+    }
 }
 
 enum Contact {
@@ -238,21 +256,39 @@ impl Hold {
 
 impl Fight {
     pub fn new(mode: Mode, ids: [usize; 2]) -> Result<Self> {
-        let rules = [Rules::load(ids[0])?, Rules::load(ids[1])?];
-        let throws = [Throw::load(ids[0], ids[1])?, Throw::load(ids[1], ids[0])?];
-        Ok(Self::with(mode, ids, rules, throws))
+        Self::among(mode, &ids, false)
     }
-    fn with(mode: Mode, ids: [usize; 2], rules: [Rc<Rules>; 2], throws: [Rc<Vec<Throw>>; 2]) -> Self {
+    pub fn among(mode: Mode, ids: &[usize], teams: bool) -> Result<Self> {
+        ensure!(
+            (2..=MOST).contains(&ids.len()) && (!teams || ids.len() == MOST),
+            "No match for {} fighters",
+            ids.len()
+        );
+        let rules = ids.iter().map(|&id| Rules::load(id)).collect::<Result<_>>()?;
+        let throws = ids.iter().map(|&id| Throw::load(id, ids)).collect::<Result<_>>()?;
+        Ok(Self::with(mode, ids, teams, rules, throws))
+    }
+    fn with(mode: Mode, ids: &[usize], teams: bool, rules: Vec<Rc<Rules>>, throws: Vec<Vec<Rc<Vec<Throw>>>>) -> Self {
+        // The disc starts two 800 units apart.
+        let places: &[[f32; 2]] = match ids.len() {
+            2 => &[[-400., 0.], [400., 0.]],
+            3 => &[[-560., 320.], [560., 320.], [0., -640.]],
+            _ => &[[-520., 420.], [520., 420.], [-520., -420.], [520., -420.]],
+        };
+        let n = ids.len();
+        let spot = |i: usize| Vec2::from(places[i]) * UNIT;
+        let foe = |i: usize| if i ^ 1 < n { i ^ 1 } else { 0 };
         Self {
             mode,
             rules,
             throws,
+            teams,
+            humans: n,
             ring_out: false,
-            // The disc starts them 800 units apart.
-            players: [Player::new(ids[0], -400. * UNIT), Player::new(ids[1], 400. * UNIT)],
+            players: (0..n).map(|i| Player::new(ids[i], spot(i), foe(i), spot(foe(i)))).collect(),
             phase: if mode == Mode::Practice { Phase::Play } else { Phase::Ready(READY) },
-            wins: [0; 2],
-            score: [0; 2],
+            wins: vec![0; if teams { 2 } else { n }],
+            score: [0; MOST],
             time: CLOCK,
             limit: CLOCK,
             goal: 2,
@@ -260,12 +296,12 @@ impl Fight {
             camera: Default::default(),
             health: [100; 2],
             paused: false,
-            pads: [vec![0; 64], vec![0; 64]],
-            latched: [0; 2],
-            before: [0; 2],
+            pads: vec![vec![0; 64]; n],
+            latched: [0; MOST],
+            before: [0; MOST],
             impact: None,
-            hold: None,
-            shots: [None; 2],
+            holds: vec![None; n],
+            shots: vec![None; n],
             feedback: None,
             round: 1,
             ticks: 0,
@@ -291,10 +327,10 @@ impl Fight {
     }
     fn snapshot(&self) -> Snapshot {
         Snapshot {
-            players: self.players,
+            players: self.players.clone(),
             impact: self.impact,
-            hold: self.hold,
-            shots: self.shots,
+            holds: self.holds.clone(),
+            shots: self.shots.clone(),
             axis: self.axis,
             mix: if self.ticks.is_multiple_of(2) { 1. } else { 0.5 },
             ticks: self.ticks,
@@ -307,14 +343,38 @@ impl Fight {
         self.history.push_back(self.snapshot());
     }
     pub fn displayed(&self) -> Snapshot {
-        self.replay.and_then(|n| self.history.get(n / 2)).copied().unwrap_or_else(|| self.snapshot())
+        self.replay.and_then(|n| self.history.get(n / 2)).cloned().unwrap_or_else(|| self.snapshot())
     }
     pub fn progress(&self) -> Option<f32> {
         self.replay.map(|n| n as f32 / (self.history.len() * 2) as f32)
     }
+    /// The side a fighter is on.
+    pub fn side(&self, i: usize) -> usize {
+        if self.teams { i % 2 } else { i }
+    }
+    /// The side that is ahead.
     pub fn winner(&self) -> Option<usize> {
-        let [a, b] = self.players.map(|p| (!p.out, p.hp.max(-1)));
-        (a != b).then_some(usize::from(a < b))
+        if let [a, b] = &self.players[..] {
+            let [a, b] = [a, b].map(|p| (!p.out, p.hp.max(-1)));
+            return (a != b).then_some(usize::from(a < b));
+        }
+        let mut sides = vec![(false, 0); self.wins.len()];
+        for (i, p) in self.players.iter().enumerate().filter(|(_, p)| p.alive()) {
+            let side = &mut sides[self.side(i)];
+            *side = (true, side.1 + p.hp);
+        }
+        let best = *sides.iter().max()?;
+        let mut ahead = (0..sides.len()).filter(|&s| sides[s] == best);
+        ahead.next().filter(|_| ahead.next().is_none())
+    }
+    /// One side at most still stands.
+    fn over(&self) -> bool {
+        if self.players.len() == 2 {
+            return self.players.iter().any(|p| !p.alive());
+        }
+        let mut standing = (0..self.players.len()).filter(|&i| self.players[i].alive()).map(|i| self.side(i));
+        let first = standing.next();
+        standing.all(|s| Some(s) == first)
     }
     pub fn finished(&self) -> bool {
         self.wins.contains(&self.goal)
@@ -322,31 +382,80 @@ impl Fight {
     fn playing(&self) -> bool {
         self.phase == Phase::Play
     }
-    fn live(&self) -> [bool; 2] {
-        let winner = self.winner();
-        [0, 1].map(|i| self.playing() || (winner == Some(i) && !self.players[i].out))
+    fn live(&self) -> Vec<bool> {
+        let (winner, playing) = (self.winner(), self.playing());
+        let two = self.players.len() == 2;
+        let live = |(i, p): (usize, &Player)| {
+            if playing { two || p.alive() } else { winner == Some(self.side(i)) && !p.out && (two || p.hp >= 0) }
+        };
+        self.players.iter().enumerate().map(live).collect()
     }
     fn ring(&mut self) -> Ring<'_> {
         let live = self.live();
-        let [a, b] = &self.rules;
         Ring {
             players: &mut self.players,
-            rules: [a, b],
-            history: [&self.pads[0], &self.pads[1]],
+            rules: self.rules.iter().map(|r| &**r).collect(),
+            history: self.pads.iter().map(|p| &p[..]).collect(),
             live,
-            shot: self.shots.map(|s| s.is_some()),
+            shot: self.shots.iter().map(Option::is_some).collect(),
         }
     }
-    fn look(&mut self) {
-        let [a, b] = self.players.map(|p| p.pos);
-        self.players[0].face(b);
-        self.players[1].face(a);
-        // The camera follows the shorter way round, so a jump over the opponent swaps the sides of the screen.
-        let mut line = (b - a).normalize_or(self.axis);
-        if line.dot(self.axis) < 0. {
-            line = -line;
+    /// Whom each of more than two fights: the nearest opponent, changed between moves and not for a small difference.
+    fn aim(&mut self) {
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            let free = self.rules[i].get(p.id).is_some_and(|m| m.kind() & 1 != 0);
+            let old = &self.players[p.foe];
+            if p.bound || !p.alive() || !(free || old.out) {
+                continue;
+            }
+            let far = |j: usize| self.players[j].pos.distance(p.pos);
+            let others = (0..self.players.len()).filter(|&j| self.side(j) != self.side(i) && self.players[j].alive());
+            let Some(near) = others.min_by(|&a, &b| far(a).total_cmp(&far(b))) else { continue };
+            if near != p.foe && (!old.alive() || far(near) < far(p.foe) * 0.65) {
+                let p = &mut self.players[i];
+                (p.foe, p.swing) = (near, 16);
+            }
         }
-        self.axis = self.axis.lerp(line, 0.35).normalize_or(line);
+        for i in 0..self.players.len() {
+            let to = self.players[self.players[i].foe].pos;
+            let free = self.rules[i].get(self.players[i].id).is_some_and(|m| m.kind() & 1 != 0);
+            let p = &mut self.players[i];
+            if p.swing > 0 && free && !p.bound {
+                p.swing -= 1;
+                p.face(to);
+                let turn = (p.toward - p.heading + 2048).rem_euclid(4096) - 2048;
+                p.heading = (p.heading + turn.clamp(-320, 320)).rem_euclid(4096);
+            }
+        }
+    }
+    /// The line along which the screen shows them.
+    fn line(&self) -> Option<(Vec2, f32)> {
+        if let [a, b] = &self.players[..] {
+            return Some(((b.pos - a.pos).normalize_or(self.axis), 0.35));
+        }
+        let standing: Vec<_> = self.players.iter().filter(|p| p.alive()).map(|p| p.pos).collect();
+        let mid = standing.iter().sum::<Vec2>() / standing.len().max(1) as f32;
+        let [mut x, mut y, mut both] = [0f32; 3];
+        for d in standing.iter().map(|p| *p - mid) {
+            (x, y, both) = (x + d.x * d.x, y + d.y * d.y, both + d.x * d.y);
+        }
+        // Slower the less they stand in a line: the sides of the screen must not jump about.
+        let clear = ((x - y).powi(2) + 4. * both * both).sqrt() / (x + y).max(0.01);
+        (standing.len() > 1).then(|| (Vec2::from_angle(0.5 * (2. * both).atan2(x - y)), 0.12 * clear))
+    }
+    fn look(&mut self) {
+        for i in 0..self.players.len() {
+            let to = self.players[self.players[i].foe].pos;
+            self.players[i].face(to);
+        }
+        // The camera follows the shorter way round, so a jump over the opponent swaps the sides of the screen.
+        if let Some((mut line, pace)) = self.line() {
+            if line.dot(self.axis) < 0. {
+                line = -line;
+            }
+            self.axis = self.axis.lerp(line, pace).normalize_or(line);
+        }
         for p in &mut self.players {
             let ahead = facing(p.heading).dot(self.axis);
             if ahead.abs() > 0.2 {
@@ -356,32 +465,44 @@ impl Fight {
     }
 
     fn step(&mut self) -> Event {
+        let count = self.players.len();
+        if count > 2 {
+            self.aim();
+        }
         self.look();
         for p in &mut self.players {
             p.fracture = p.fracture.saturating_sub(1);
             p.trailing_hp = (p.trailing_hp - 4).max(p.hp);
         }
-        if self.hold.is_some() {
-            return self.holding();
+        let mut event = Event::None;
+        // Those in a throw do nothing else in this step.
+        let bound: Vec<_> = self.players.iter().map(|p| p.bound).collect();
+        for h in self.holds.clone().into_iter().flatten() {
+            event = event.or(self.holding(h));
         }
-        for i in 0..2 {
+        if bound.iter().all(|&b| b) {
+            return event;
+        }
+        let free: Vec<_> = (0..count).filter(|&i| !bound[i]).collect();
+        for &i in &free {
             if self.players[i].out { self.fall(i) } else { self.ring().step(i) }
         }
         self.look();
-        for i in 0..2 {
+        for &i in &free {
             // A throw that hurts on landing.
             if let Some(damage) = self.players[i].landed.take() {
-                self.hurt(1 - i, damage);
+                self.hurt(self.players[i].thrower, i, damage);
             }
         }
-        let mut event = self.shoot();
-        if event == Event::None {
-            event = self.strike();
+        let shot = self.shoot(&bound);
+        event = event.or(shot);
+        if shot == Event::None {
+            event = event.or(self.strike(&bound));
         }
-        for i in 0..2 {
+        for &i in &free {
             self.edge(i);
         }
-        for i in 0..2 {
+        for &i in &free {
             if let Some((id, wait)) = self.players[i].grab {
                 if wait > 0 {
                     self.players[i].grab = Some((id, wait - 1));
@@ -390,7 +511,6 @@ impl Fight {
                 self.players[i].grab = None;
                 if self.ring().grabs(i, id).is_ok() {
                     self.seize(i, id);
-                    break;
                 }
             }
         }
@@ -403,30 +523,47 @@ impl Fight {
         Some(Body::new(p, &self.rules[i], m, self.rules[i].clip(m)?))
     }
     /// The blows and the bodies of this step (0x8004f19c).
-    fn strike(&mut self) -> Event {
-        let barred = |p: &Player, r: &Rules| {
-            p.ledge.is_some() || p.out || p.hp < 0 || r.get(p.id).is_some_and(|m| m.kind() & 0x80 != 0)
+    fn strike(&mut self, bound: &[bool]) -> Event {
+        let before = self.players.clone();
+        let body = |(i, p): (usize, &Player)| {
+            let barred = bound[i] || p.ledge.is_some() || !p.alive();
+            let passes = self.rules[i].get(p.id).is_some_and(|m| m.kind() & 0x80 != 0);
+            if barred || passes { None } else { self.body(i) }
         };
-        if (0..2).any(|i| barred(&self.players[i], &self.rules[i])) {
-            return Event::None;
+        let bodies: Vec<_> = before.iter().enumerate().map(body).collect();
+        let mut event = Event::None;
+        for i in 0..before.len() {
+            for j in i + 1..before.len() {
+                let (Some(a), Some(b)) = (&bodies[i], &bodies[j]) else { continue };
+                let e = if self.side(i) == self.side(j) { Event::None } else { self.clash([i, j], [a, b], &before) };
+                if e == Event::None && a.touches(b) {
+                    self.part(i, j);
+                }
+                event = event.or(e);
+            }
         }
-        let (Some(a), Some(b)) = (self.body(0), self.body(1)) else { return Event::None };
-        let mut hits = [a.strikes(&b), b.strikes(&a)];
-        for (i, hit) in hits.iter_mut().enumerate() {
-            let m = self.rules[i].get(self.players[i].id);
-            if m.is_none_or(|m| m.class() & 0x8000 == 0 || m.id() == self.players[1 - i].taken) {
+        event
+    }
+    /// The blows of two on each other.
+    fn clash(&mut self, pair: [usize; 2], [a, b]: [&Body; 2], before: &[Player]) -> Event {
+        let mut hits = [a.strikes(b), b.strikes(a)];
+        for (n, hit) in hits.iter_mut().enumerate() {
+            let (i, j) = (pair[n], pair[1 - n]);
+            let m = self.rules[i].get(before[i].id);
+            if m.is_none_or(|m| m.class() & 0x8000 == 0 || m.id() == before[j].taken[i]) {
                 *hit = None;
             }
         }
-        let life = [0, 1].map(|i| self.rules[i].get(self.players[i].id).map_or(0, |m| m.life()));
+        let life = pair.map(|i| self.rules[i].get(before[i].id).map_or(0, |m| m.life()));
         if hits.iter().all(Option::is_some) && life[0] != life[1] {
             // The harder blow of two wins; equal ones trade.
             hits[usize::from(life[0] > life[1])] = None;
         }
-        let before = self.players;
         let mut event = Event::None;
-        for i in 0..2 {
-            let (Some((zone, state, at)), Some(m)) = (hits[i], self.rules[i].get(before[i].id)) else { continue };
+        for n in 0..2 {
+            let (i, j) = (pair[n], pair[1 - n]);
+            let rules = self.rules[i].clone();
+            let (Some((zone, state, at)), Some(m)) = (hits[n], rules.get(before[i].id)) else { continue };
             let side = if zone == 9 { 0 } else { zone as usize % 3 };
             let blow = Blow {
                 life: m.life(),
@@ -436,32 +573,32 @@ impl Fight {
                 push: before[i].heading + if before[i].quarter == 1 { 2048 } else { 0 } + [0, -192, 192][side],
                 side,
             };
-            let id = m.id();
-            match self.land(i, &before[1 - i], zone, state, at, blow) {
+            match self.land([i, j], &before[j], zone, state, at, blow) {
                 Event::None => {}
                 e => {
-                    self.players[1 - i].taken = id;
+                    self.players[j].taken[i] = m.id();
                     event = e;
                 }
             }
         }
-        if event == Event::None && a.touches(&b) {
-            self.part();
-        }
         event
     }
-    /// A blow on the opponent of `i`, who was `b`.
-    fn land(&mut self, i: usize, b: &Player, zone: i16, state: i16, at: Vec3, blow: Blow) -> Event {
-        let rules = self.rules[1 - i].clone();
+    /// A blow of `i` on `j`, who was `b`.
+    fn land(&mut self, [i, j]: [usize; 2], b: &Player, zone: i16, state: i16, at: Vec3, blow: Blow) -> Event {
+        let rules = self.rules[j].clone();
+        let from = &self.players[i];
+        // One who looks at another opponent does not guard against this one behind it.
+        let b = if b.foe == i { *b } else { b.seen(from.pos) };
+        let toward = if from.foe == j { from.toward } else { heading(b.pos - from.pos) };
         let Some(theirs) = rules.get(b.id) else { return Event::None };
         let Some(contact) = contact(zone, state, b.away, !b.grounded(), theirs.kind() & 0x2000 != 0) else {
             return Event::None;
         };
         // The quarter the blow comes from, as the side of the attack turns it.
-        let from = ((self.players[i].toward + 2048 - b.heading + 512).rem_euclid(4096) >> 10) as usize;
+        let from = ((toward + 2048 - b.heading + 512).rem_euclid(4096) >> 10) as usize;
         let quarter = (from + [0, 3, 1][blow.side]) % 4;
         self.quiet = 0;
-        let target = &mut self.players[1 - i];
+        let target = &mut self.players[j];
         target.push = blow.push.rem_euclid(4096);
         let (stagger, fall, forced, zone) = match contact {
             Contact::Block { guard, broken } => {
@@ -521,9 +658,10 @@ impl Fight {
         Event::Hit
     }
     /// Bodies do not share a place (0x800504a4).
-    fn part(&mut self) {
-        let gap = self.players[0].pos.distance(self.players[1].pos) / UNIT;
-        let airborne = self.players.iter().any(|p| !p.grounded());
+    fn part(&mut self, a: usize, b: usize) {
+        let pair = [a, b];
+        let gap = self.players[a].pos.distance(self.players[b].pos) / UNIT;
+        let airborne = pair.iter().any(|&i| !self.players[i].grounded());
         let by = match gap {
             _ if airborne && gap < 512. => (512. - gap) / 8. + 8.,
             0. ..128. => (128. - gap) * 4. + 32.,
@@ -531,9 +669,9 @@ impl Fight {
             256. ..512. => (512. - gap) / 8. + 4.,
             _ => 3.,
         };
-        let line = (self.players[1].pos - self.players[0].pos).normalize_or(self.axis);
+        let line = (self.players[b].pos - self.players[a].pos).normalize_or(self.axis);
         let of = |i: usize| self.rules[i].get(self.players[i].id).map_or((0, 0), |m| (m.flags(), m.kind()));
-        let both = [of(0), of(1)];
+        let both = pair.map(of);
         let moves = |i: usize| {
             let (own, other) = (both[i], both[1 - i]);
             // One in the air or reeling gives way alone.
@@ -543,14 +681,16 @@ impl Fight {
         let moved = [moves(0), moves(1)];
         for (i, side) in [-1., 1.].into_iter().enumerate() {
             if moved[i] {
-                self.players[i].pos += line * side * by * UNIT;
+                self.players[pair[i]].pos += line * side * by * UNIT;
             }
         }
     }
     /// The ring's edge (0x80041c38).
     fn edge(&mut self, i: usize) {
-        let other = &self.players[1 - i];
-        let (gone, hanging) = (other.out, other.ledge.is_some());
+        // Of two only one can hang on. More would knock each other out too soon.
+        let two = self.players.len() == 2;
+        let other = &self.players[self.players[i].foe];
+        let (gone, hanging) = (two && other.out, two && other.ledge.is_some());
         let playing = self.playing();
         let p = &mut self.players[i];
         if p.pos.abs().max_element() < EDGE || p.ledge.is_some() || p.out {
@@ -569,7 +709,10 @@ impl Fight {
             p.gravity = 5242. / 65536. * 100.;
             p.lift = p.lift.min(0.) - 16.;
             p.reaction = None;
-            self.ring_out = true;
+            if !two {
+                p.hp = -1;
+            }
+            self.ring_out = two;
             let id = if p.away { 0x43 } else { 0x42 };
             self.ring().start(i, id);
             let p = &mut self.players[i];
@@ -587,9 +730,9 @@ impl Fight {
         }
     }
 
-    fn shoot(&mut self) -> Event {
+    fn shoot(&mut self, bound: &[bool]) -> Event {
         let mut event = Event::None;
-        for i in 0..2 {
+        for i in (0..self.players.len()).filter(|&i| !bound[i]) {
             let p = self.players[i];
             if p.tick == 1
                 && let Some(m) = self.rules[i].get(p.id)
@@ -610,19 +753,25 @@ impl Fight {
             s.age += 1;
             let over = s.place.y < 0. || s.age >= 90 || s.place.x.abs().max(s.place.z.abs()) > EDGE;
             self.shots[i] = (!over).then_some(s);
-            let victim = self.players[1 - i];
-            let Some(body) = self.body(1 - i).filter(|_| victim.ledge.is_none() && !victim.out && victim.hp >= 0)
-            else {
-                continue;
-            };
             let at = s.place / UNIT;
-            let touched = body.volumes.iter().filter(|v| far(v.1, at) <= v.2 + SHOT_RADIUS);
-            for state in touched.map(|v| if v.0 < 0 { v.0 } else { 0x80 }).collect::<Vec<_>>() {
-                let blow = Blow { life: damage[0], balance: damage[1], launch, breaks: 0, push: s.heading, side: 0 };
-                let e = self.land(i, &victim, zone, state, s.place, blow);
-                if e != Event::None {
-                    self.shots[i] = None;
-                    event = e;
+            for j in 0..self.players.len() {
+                let victim = self.players[j];
+                if self.side(i) == self.side(j) || bound[j] || victim.ledge.is_some() || !victim.alive() {
+                    continue;
+                }
+                let Some(body) = self.body(j) else { continue };
+                let touched = body.volumes.iter().filter(|v| far(v.1, at) <= v.2 + SHOT_RADIUS);
+                for state in touched.map(|v| if v.0 < 0 { v.0 } else { 0x80 }).collect::<Vec<_>>() {
+                    let blow =
+                        Blow { life: damage[0], balance: damage[1], launch, breaks: 0, push: s.heading, side: 0 };
+                    let e = self.land([i, j], &victim, zone, state, s.place, blow);
+                    if e != Event::None {
+                        self.shots[i] = None;
+                        event = e;
+                        break;
+                    }
+                }
+                if self.shots[i].is_none() {
                     break;
                 }
             }
@@ -634,12 +783,13 @@ impl Fight {
     fn seize(&mut self, i: usize, id: u16) {
         let rules = self.rules[i].clone();
         let Some(m) = rules.get(id) else { return };
-        let Some(throw) = self.throws[i].get(m.extra()) else { return };
-        let gap = self.players[0].pos.distance(self.players[1].pos) / UNIT;
+        let j = self.players[i].foe;
+        let Some(throw) = self.throws[i][j].get(m.extra()) else { return };
+        let gap = self.players[i].pos.distance(self.players[j].pos) / UNIT;
         // A closer grab hurts more.
         let near = (((f32::from(m.range()) - gap) / 13.) as i32).clamp(0, 50);
         let damage = [m.life() + near, m.balance() + near * 3 / 2];
-        let victim = self.players[1 - i];
+        let victim = self.players[j];
         let ahead = facing(victim.heading);
         let behind = matches!(m.next[5] & 15, 1 | 2 | 9 | 10);
         let sign = if behind { -1. } else { 1. };
@@ -647,8 +797,11 @@ impl Fight {
         let look = if behind { victim.heading } else { victim.heading + 2048 };
         let ticks = rules.clip(m).map_or(1, |c| c.ticks.max(1));
         let walk = (m.next[2] as u16 & 0x8000 == 0).then_some((victim.pos + place * UNIT, look, ticks));
-        self.hold = Some(Hold { by: i, id, throw: m.extra(), walk, tick: 0, damage });
-        for p in &mut self.players {
+        self.holds[i] = Some(Hold { by: i, on: j, id, throw: m.extra(), walk, tick: 0, damage });
+        (self.players[j].foe, self.players[j].thrower) = (i, i);
+        for n in [i, j] {
+            let p = &mut self.players[n];
+            p.bound = true;
             (p.reaction, p.grab, p.queued) = (None, None, None);
             p.stop = -1;
             p.combo = 0;
@@ -656,14 +809,13 @@ impl Fight {
         let low = m.next[5] & 15 >= 8;
         let mut ring = self.ring();
         ring.start(i, id);
-        ring.start(1 - i, if low { 0x0d } else { 0 });
+        ring.start(j, if low { 0x0d } else { 0 });
         self.quiet = 0;
     }
-    fn holding(&mut self) -> Event {
-        let Some(mut h) = self.hold else { return Event::None };
-        let (i, j) = (h.by, 1 - h.by);
-        for p in &mut self.players {
-            p.remember();
+    fn holding(&mut self, mut h: Hold) -> Event {
+        let (i, j) = (h.by, h.on);
+        for n in [i, j] {
+            self.players[n].remember();
         }
         if let Some((to, look, ticks)) = h.walk {
             let p = &mut self.players[i];
@@ -672,28 +824,29 @@ impl Fight {
             let turn = (look - p.heading + 2048).rem_euclid(4096) - 2048;
             p.heading = (p.heading + turn / i32::from(ticks)).rem_euclid(4096);
             p.frame = p.frame.saturating_add(1);
-            for p in &mut self.players {
+            for n in [i, j] {
+                let p = &mut self.players[n];
                 p.tick = p.tick.saturating_add(1);
             }
             h.walk = (ticks > 1).then_some((to, look, ticks - 1));
-            self.hold = Some(h);
+            self.holds[i] = Some(h);
             return Event::None;
         }
         h.tick += 1;
-        self.hold = Some(h);
-        let throws = self.throws[i].clone();
+        self.holds[i] = Some(h);
+        let throws = self.throws[i][j].clone();
         let Some(t) = throws.get(h.throw) else {
-            self.hold = None;
+            self.free(h);
             return Event::None;
         };
         if h.tick < t.tracks[0].ticks() {
             if i32::from(h.tick) == i32::from(t.hurt) {
-                self.hurt(i, h.damage);
+                self.hurt(i, j, h.damage);
                 return Event::Hit;
             }
             return Event::None;
         }
-        self.hold = None;
+        self.free(h);
         let rules = self.rules[i].clone();
         let Some(m) = rules.get(h.id) else { return Event::None };
         let how = m.next[2] as u16;
@@ -733,18 +886,25 @@ impl Fight {
         }
         let done = how & 0x180 == 0;
         if done {
-            self.hurt(i, h.damage);
+            self.hurt(i, j, h.damage);
         }
-        for p in &mut self.players {
+        for n in [i, j] {
+            let p = &mut self.players[n];
             p.remember();
             p.previous = None;
         }
         if done { Event::Hit } else { Event::None }
     }
-    /// The damage of a throw by `i`.
-    fn hurt(&mut self, i: usize, [life, balance]: [i32; 2]) {
+    fn free(&mut self, h: Hold) {
+        self.holds[h.by] = None;
+        for n in [h.by, h.on] {
+            self.players[n].bound = false;
+        }
+    }
+    /// The damage of a throw of `j` by `i`.
+    fn hurt(&mut self, i: usize, j: usize, [life, balance]: [i32; 2]) {
         let floor = if self.mode == Mode::Practice { 0 } else { -1 };
-        let victim = &mut self.players[1 - i];
+        let victim = &mut self.players[j];
         victim.hp = (victim.hp - life).max(floor);
         victim.balance -= balance;
         let point = Vec3::new(victim.pos.x, 0.8, victim.pos.y);
@@ -754,8 +914,9 @@ impl Fight {
     }
 
     fn restart(&mut self, next_round: bool) {
-        let ids = self.players.map(|p| p.fighter);
-        let mut next = Self::with(self.mode, ids, self.rules.clone(), self.throws.clone());
+        let ids: Vec<_> = self.players.iter().map(|p| p.fighter).collect();
+        let mut next = Self::with(self.mode, &ids, self.teams, self.rules.clone(), self.throws.clone());
+        next.humans = self.humans;
         next.skill = self.skill;
         next.limit = self.limit;
         next.time = self.limit;
@@ -765,7 +926,7 @@ impl Fight {
         next.set_handicap(self.health);
         next.dummy = self.dummy;
         if next_round {
-            next.wins = self.wins;
+            next.wins = self.wins.clone();
             next.score = self.score;
             next.round = self.round.saturating_add(1);
             next.seed = self.seed;
@@ -836,7 +997,7 @@ impl Fight {
         let mut event = Event::None;
         // A step at every second tick; a tap between two steps still counts.
         if !self.ticks.is_multiple_of(2) {
-            for i in 0..2 {
+            for i in 0..self.players.len() {
                 let pad = self.pad(i, input.pads[i]);
                 self.latched[i] = 0;
                 self.pads[i].insert(0, pad);
@@ -873,26 +1034,52 @@ impl Fight {
         if self.limit != 0 {
             self.time = self.time.saturating_sub(1);
         }
-        let over = self.players.iter().any(|p| p.hp < 0 || p.out);
-        if (self.limit != 0 && self.time == 0 && self.hold.is_none()) || over {
+        let held = self.holds.iter().any(Option::is_some);
+        if (self.limit != 0 && self.time == 0 && !held) || self.over() {
             self.phase = Phase::Result(0);
             if let Some(i) = self.winner() {
                 self.wins[i] += 1;
-                self.score[i] = self.score[i].saturating_add(1000 + u32::from(self.time / 60) * 50);
+                for n in 0..self.players.len() {
+                    if self.side(n) != i {
+                        continue;
+                    }
+                    self.score[n] = self.score[n].saturating_add(1000 + u32::from(self.time / 60) * 50);
+                }
                 return Event::Finish(i);
             }
         }
         event
+    }
+    /// What all computers in a room must agree on.
+    pub fn hash(&self) -> u32 {
+        let mut hash = 2166136261u32 ^ self.seed ^ u32::from(self.time) ^ (self.ticks << 16);
+        for p in &self.players {
+            let place = [p.pos.x.to_bits(), p.pos.y.to_bits(), p.height.to_bits(), p.lift.to_bits()];
+            let state = [p.heading as u32, p.hp as u32, p.balance as u32, u32::from(p.id) << 16 | u32::from(p.frame)];
+            for word in place.into_iter().chain(state) {
+                hash = (hash ^ word).wrapping_mul(16777619).rotate_left(5);
+            }
+        }
+        hash
     }
     /// What fighter `i` holds in this step, left and right as on the screen.
     fn pad(&mut self, i: usize, held: u16) -> u16 {
         if !self.playing() {
             return 0;
         }
-        if self.mode == Mode::Demo || (i == 1 && matches!(self.mode, Mode::Solo | Mode::Arcade)) {
+        let computer = match self.mode {
+            Mode::Demo => true,
+            Mode::Solo | Mode::Arcade => i == 1,
+            Mode::Party => i >= self.humans,
+            Mode::Versus | Mode::Practice => false,
+        };
+        if computer {
+            if !self.players[i].alive() {
+                return 0;
+            }
             let mut cpu = std::mem::take(&mut self.cpu[i]);
             let mut seed = self.seed;
-            let (skill, held) = (self.skill, self.hold.is_some());
+            let (skill, held) = (self.skill, self.players[i].bound);
             let asked = if held { 0 } else { cpu.input(i, &self.ring(), skill, &mut seed) };
             (self.cpu[i], self.seed) = (cpu, seed);
             return self.players[i].read(asked);

@@ -35,7 +35,7 @@ conversion leaves the previous finished pak intact.
 ## Start a game
 
 Use Up / Down on the title screen and press **Enter** or **J** to select. Esc goes back.
-The three entries are **1 Player**, **VS Play** and **Option**. **U** opens Extras,
+The entries are **1 Player**, **VS Play**, **Multiplayer** and **Option**. **U** opens Extras,
 **K** starts a quick fight and **I** runs a demo. Enter during a demo takes over the first fighter.
 
 - **1 Player** starts Arcade. Choose a fighter with Left / Right, change costume with
@@ -104,6 +104,34 @@ A fighter who steps over the edge hangs on until the balance is back. One knocke
 air is out. A knockout, a ring out, or more health at time up wins a round. Hits score points based
 on damage and combo length. Winning a round adds a bonus based on the time left.
 
+## Multiplayer
+
+**Multiplayer** on the title screen has free-for-all for three or four, 2 vs 2 (players 1 and 3
+against 2 and 4) and 1 vs 1. The computer plays the empty places. On one device each player needs
+a gamepad; two can share a keyboard.
+
+Each fighter faces the nearest opponent and changes to another one between moves. Blows hit every
+opponent they reach, not a partner. The last side standing wins the round. The disc has only
+matches of two, so these rules, the camera and the display are this pak's own.
+
+Up to four devices can play in a room. They meet through a
+[matchbox](https://github.com/johanhelsing/matchbox) server, which one of you has to run:
+
+```sh
+cargo install matchbox_server
+matchbox_server 0.0.0.0:3536
+```
+
+One player chooses **Host a room** and tells the others the code. They choose **Join a room**, the
+same number of players and the same code. All enter the address of the computer with the server
+under **Server**: confirm the row, then Left and Right pick a digit and Up and Down change it. With a
+keyboard you can type a name such as `wss://example.org` instead. Everybody needs the same version
+of OpenKumite and the same pak.
+
+Without a relay server, this works in a local network and may fail between two homes. The pads
+arrive five ticks late, about 0.08 s, and a slow connection makes the match wait. Nobody can pause a
+room: press SELECT twice to leave it, which ends the match for all.
+
 ## What the alpha covers
 
 The USA disc provides 11 fighters in two costumes, 4,366 clips across those costumes, ten
@@ -119,9 +147,9 @@ differences are possible.
 
 Specific to this pak are the CPU opponent (it enters the disc's commands, but how it chooses them
 is not the disc's), the camera, menus, progression, HUD, scoring and audio cues, the third of the
-body that armor damage counts for, and the look and speed of WILD3's shots. Story endings, online
-matches and saves are not implemented. Some stage effects are missing, including palette cycling
-and the tile shuffle in arena 10.
+body that armor damage counts for, and the look and speed of WILD3's shots. Story endings and
+saves are not implemented. Some stage effects are missing, including palette cycling and the tile
+shuffle in arena 10.
 
 ## Development
 
@@ -131,6 +159,7 @@ and the tile shuffle in arena 10.
 - `src/rules.rs` writes each fighter's rules to `assets/rules/`, and `game/src/rules.rs` reads them.
   `player.rs` plays one fighter's moves. `fight.rs` resolves contacts, throws and rounds
   and keeps a rolling replay buffer. `cpu.rs` generates pad inputs.
+  `party.rs` holds the multiplayer pages and the room.
 - `game/` also contains the menus and GLB renderer. Run `sh build_logic.sh`
   to rebuild just the embedded module.
 - To create `out/zero_divide.builder`, keep the checkout named `ok_zero_divide_pak_builder`
