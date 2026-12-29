@@ -1,6 +1,6 @@
 use super::*;
 use crate::fight::{CLOCK, GRAB, GUARD, KICK, PUNCH, Phase, Response};
-use crate::player::{ARMOR, EDGE, FULL, Ledge};
+use crate::player::{ARMOR, EDGE, FULL, Ledge, Player};
 use crate::rules::{Rules, Throw, pad};
 use button::{DOWN, LEFT, RIGHT, UP};
 use sdk::Call;
@@ -54,6 +54,9 @@ fn fight(mode: Mode, ids: [usize; 2], gap: f32) -> Result<Fight> {
     f.players[1].pos.x = gap * 0.5;
     Ok(f)
 }
+fn both<T>(f: &Fight, get: impl Fn(Player) -> T) -> [T; 2] {
+    [get(f.players[0]), get(f.players[1])]
+}
 /// Plays the pads a step of the disc at a time, then waits.
 fn play(f: &mut Fight, first: &[u16], second: u16, wait: usize) {
     for held in first.iter().copied().chain(std::iter::repeat_n(0, wait)) {
@@ -69,7 +72,7 @@ fn strike(id: usize, first: &[u16], second: u16, gap: f32) -> Result<[i32; 2]> {
     f.players[0].pos.x = -gap * 0.5;
     f.players[1].pos.x = gap * 0.5;
     play(&mut f, first, second, 40);
-    Ok(f.players.map(|p| p.hp))
+    Ok(both(&f, |p| p.hp))
 }
 
 #[test]
@@ -108,7 +111,7 @@ fn equal_blows_trade() -> Result<()> {
     for _ in 0..60 {
         f.tick(&Input::default());
     }
-    let [a, b] = f.players.map(|p| p.hp);
+    let [a, b] = both(&f, |p| p.hp);
     assert!(a < FULL && a == b, "{a} {b}");
     Ok(())
 }
@@ -123,9 +126,9 @@ fn commands_mirror_and_a_short_tap_counts() -> Result<()> {
     for (a, b) in [(RIGHT, LEFT), (0, 0), (RIGHT, LEFT), (0, 0)] {
         play(&mut f, &[a], b, 0);
     }
-    assert_eq!(f.players.map(|p| p.id), [3, 3]);
+    assert_eq!(both(&f, |p| p.id), [3, 3]);
     play(&mut f, &[], 0, 30);
-    assert_eq!(f.players.map(|p| p.id), [0, 0]);
+    assert_eq!(both(&f, |p| p.id), [0, 0]);
     // One tick of the game is half a step of the disc.
     for wait in [1, 2] {
         for _ in 0..wait {
@@ -177,7 +180,7 @@ fn practice_recovers_and_pause_stops_time() -> Result<()> {
     }
     let mut f = fight(Mode::Practice, [0, 0], 1.6)?;
     play(&mut f, &[KICK], PUNCH, 20);
-    assert_eq!(f.players.map(|p| p.hp), [FULL, FULL - 20]);
+    assert_eq!(both(&f, |p| p.hp), [FULL, FULL - 20]);
     f.tick(&key(Key::Start));
     let ticks = f.ticks;
     for _ in 0..180 {
@@ -226,7 +229,7 @@ fn a_throw_beats_a_guard_and_leaves_both_in_the_ring() -> Result<()> {
     }
     for (id, name) in NAMES.into_iter().enumerate() {
         for victim in 0..COUNT {
-            assert!(!Throw::load(id, victim)?.is_empty());
+            assert!(!Throw::load(id, &[victim])?[0].is_empty());
         }
         let mut f = fight(Mode::Versus, [id, 0], 1.2)?;
         play(&mut f, &[0; 8], GUARD, 0);
@@ -234,18 +237,18 @@ fn a_throw_beats_a_guard_and_leaves_both_in_the_ring() -> Result<()> {
         let mut held = false;
         for n in 0..340 {
             f.tick(&pads(if n < 2 { GRAB } else { 0 }, if n < 10 { GUARD } else { 0 }));
-            held |= f.hold.is_some();
+            held |= f.holds[0].is_some();
             assert!(f.players.iter().all(|p| p.pos.is_finite()));
         }
         assert!(held, "{} does not throw", name);
-        assert!(f.hold.is_none() && f.players[1].hp < FULL, "{} {}", name, f.players[1].hp);
+        assert!(f.holds[0].is_none() && f.players[1].hp < FULL, "{} {}", name, f.players[1].hp);
         assert_eq!(f.players[0].hp, FULL);
     }
     // Not from afar.
     let mut f = fight(Mode::Versus, [0, 0], 3.)?;
     for n in 0..60 {
         f.tick(&pads(if n < 2 { GRAB } else { 0 }, GUARD));
-        assert!(f.hold.is_none());
+        assert!(f.holds[0].is_none());
     }
     Ok(())
 }
@@ -400,7 +403,7 @@ fn replay_keeps_result_and_does_not_run_the_simulation() -> Result<()> {
         return Ok(());
     }
     let mut f = fight(Mode::Versus, [0, 0], 1.6)?;
-    f.wins = [1, 0];
+    f.wins = vec![1, 0];
     f.players[1].hp = 1;
     play(&mut f, &[], 0, 75);
     play(&mut f, &[PUNCH], 0, 39);
@@ -425,7 +428,7 @@ fn replay_keeps_result_and_does_not_run_the_simulation() -> Result<()> {
             }
         }
         assert!(f.progress().is_none());
-        assert_eq!((f.ticks, f.phase, f.wins), (end, phase, [2, 0]));
+        assert_eq!((f.ticks, f.phase, f.wins.clone()), (end, phase, vec![2, 0]));
     }
     assert_eq!(f.tick(&key(Key::Start)), Event::Continue);
     Ok(())
@@ -506,7 +509,7 @@ fn versus_handicap_is_per_player_and_applies_on_every_round() -> Result<()> {
         let mut game = fight(mode, [0, 0], 3.)?;
         game.set_handicap(settings.health);
         let expected = if mode == Mode::Versus { [FULL * 3 / 4, FULL / 4] } else { [FULL; 2] };
-        assert_eq!(game.players.map(|p| p.hp), expected);
+        assert_eq!(both(&game, |p| p.hp), expected);
         if mode == Mode::Versus {
             game.time = 1;
             assert_eq!(game.tick(&Input::default()), Event::Finish(0));
@@ -514,7 +517,7 @@ fn versus_handicap_is_per_player_and_applies_on_every_round() -> Result<()> {
                 game.tick(&Input::default());
             }
             assert_eq!(game.round, 2);
-            assert_eq!(game.players.map(|p| p.trailing_hp), expected);
+            assert_eq!(both(&game, |p| p.trailing_hp), expected);
         }
     }
     Ok(())
@@ -590,7 +593,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
         let fight = g.game.as_mut().unwrap();
         fight.impact =
             Some(fight::Impact { point: glam::Vec3::new(-1., 0.42, 2.), blocked: true, heavy: false, age: 1 });
-        let scene = g.view.battle(&g.data, g.picks, g.arena, fight, 16. / 9.)?;
+        let scene = g.view.battle(&g.data, &g.picks, g.arena, fight, 16. / 9.)?;
         let (color, at) = scene.flash.unwrap();
         assert_eq!(at, [-1., 0.42, 2.]);
         assert!(color[2] > color[0] && color[0] > 0.);
@@ -658,6 +661,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     assert_eq!(g.game.as_ref().unwrap().mode, Mode::Versus);
     g.tick(&key(Key::Back));
     g.tick(&key(Key::Down));
+    g.tick(&key(Key::Down));
     g.tick(&key(Key::Start));
     assert_eq!(g.page, Page::Options);
     g.tick(&key(Key::Right));
@@ -698,11 +702,285 @@ fn every_costume_motion_and_stage() -> Result<()> {
             let fight = g.game.as_mut().unwrap();
             assert_eq!(fight.score[0], g.bout as u32 * 1234);
             fight.score[0] += 1234;
-            fight.wins = [2, 0];
+            fight.wins = vec![2, 0];
             fight.phase = Phase::Result(60);
             g.tick(&key(Key::Start));
         }
         assert_eq!(g.page, Page::Clear);
     }
+    Ok(())
+}
+
+/// How long a match among computers takes, two of the same running side by side.
+fn brawl(ids: &[usize], teams: bool) -> Result<Fight> {
+    let mut pair = [Fight::among(Mode::Party, ids, teams)?, Fight::among(Mode::Party, ids, teams)?];
+    for f in &mut pair {
+        (f.humans, f.skill, f.seed) = (0, 5, 77 + ids[0] as u32);
+    }
+    let (mut hits, mut throws, mut changes) = (0, 0, 0);
+    let mut foes: Vec<_> = pair[0].players.iter().map(|p| p.foe).collect();
+    for _ in 0..40000 {
+        let [a, b] = &mut pair;
+        let event = a.tick(&Input::default());
+        assert_eq!(event, b.tick(&Input::default()));
+        assert_eq!(a.hash(), b.hash());
+        hits += u32::from(event == Event::Hit);
+        throws += u32::from(matches!(a.feedback, Some((_, Response::Throw, _, 38))));
+        for (i, p) in a.players.iter().enumerate() {
+            assert!(p.pos.is_finite() && p.height.is_finite());
+            assert!(p.foe != i && a.side(p.foe) != a.side(i));
+            assert!(!p.alive() || p.pos.abs().max_element() < EDGE + 2.);
+            changes += u32::from(p.foe != foes[i]);
+            foes[i] = p.foe;
+        }
+        if a.finished() {
+            break;
+        }
+    }
+    let [f, _] = pair;
+    println!(
+        "{ids:?} teams {teams} {:?}: {hits} hits, {throws} throws, {changes} new foes, {} s",
+        f.wins,
+        f.ticks / 60
+    );
+    assert!(f.finished() && hits > 5 && changes > 0, "{ids:?}");
+    Ok(f)
+}
+
+#[test]
+fn three_and_four_fight_to_the_end() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    for (ids, teams) in
+        [(&[0, 4, 1][..], false), (&[0, 4, 1, 6], false), (&[2, 2, 2, 2], false), (&[8, 3, 5, 10], true)]
+    {
+        let f = brawl(ids, teams)?;
+        assert_eq!(f.wins.len(), if teams { 2 } else { ids.len() });
+    }
+    assert!(Fight::among(Mode::Party, &[0, 1, 2], true).is_err());
+    Ok(())
+}
+
+#[test]
+fn blows_reach_every_opponent_and_no_partner() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    // The second and the third stand in the way of the first one's punch.
+    for teams in [false, true] {
+        let mut f = Fight::among(Mode::Party, &[0, 0, 0, 0], teams)?;
+        f.phase = Phase::Play;
+        f.armor = false;
+        for n in 0..40 {
+            // Bodies push each other away: hold them there.
+            for (p, at) in f.players.iter_mut().zip([[0., 0.], [1.7, 0.2], [1.7, -0.2], [-9., 9.]]) {
+                p.pos = at.into();
+            }
+            f.tick(&pads(if n < 2 { PUNCH } else { 0 }, 0));
+        }
+        let hurt: Vec<_> = f.players.iter().map(|p| p.hp < FULL).collect();
+        assert_eq!(hurt, [false, true, !teams, false]);
+    }
+    // One is out: the others go on, and the last side wins.
+    let mut f = Fight::among(Mode::Party, &[0, 1, 2, 3], true)?;
+    f.phase = Phase::Play;
+    f.players[1].hp = -1;
+    f.tick(&Input::default());
+    assert_eq!(f.phase, Phase::Play);
+    assert!(f.players.iter().all(|p| p.foe != 1 || p.fighter == 1 || !f.players[1].alive()));
+    for _ in 0..4 {
+        f.tick(&Input::default());
+    }
+    assert_eq!([f.players[0].foe, f.players[2].foe], [3, 3]);
+    f.players[3].hp = -1;
+    assert_eq!(f.tick(&Input::default()), Event::Finish(0));
+    assert_eq!(f.wins, [1, 0]);
+    Ok(())
+}
+
+/// What the engine does for a room, without a network: a frame is played once all have sent theirs.
+#[derive(Default)]
+struct Hall {
+    setup: String,
+    sent: Vec<std::collections::VecDeque<(u16, u32)>>,
+    frames: Vec<usize>,
+    past: Vec<[u16; 4]>,
+}
+#[test]
+fn a_room_plays_the_same_match_for_all() -> Result<()> {
+    use std::{cell::RefCell, rc::Rc};
+    let Some(path) = std::env::var_os("OK_ZD_PAK") else { return Ok(()) };
+    let mut pak = kumite_pak::Pak::open(BufReader::new(File::open(path)?))?;
+    let hall =
+        Rc::new(RefCell::new(Hall { sent: vec![Default::default(); 3], frames: vec![0; 3], ..Default::default() }));
+    let turn = Rc::new(std::cell::Cell::new(0usize));
+    let (h, me) = (hall.clone(), turn.clone());
+    let mut waiting = [false; 3];
+    sdk::set_handler(move |call| {
+        let mut h = h.borrow_mut();
+        let i = me.get();
+        match call {
+            Call::FileSize(name) => postcard::to_allocvec(&pak.size(name)?).ok(),
+            Call::FileRead { path, from, len } => pak.read_part(path, from, len).ok(),
+            Call::RoomOpen { host, code, server, players, setup } => {
+                assert_eq!((code, server, players), ("00000", Some("ws://127.0.0.1:3536"), 3));
+                if host {
+                    h.setup = setup.into();
+                }
+                Some(vec![])
+            }
+            Call::RoomState if h.setup.is_empty() => postcard::to_allocvec(&sdk::Room::Waiting { connected: 1 }).ok(),
+            Call::RoomState => {
+                postcard::to_allocvec(&sdk::Room::Playing { seat: i as u8, setup: h.setup.clone() }).ok()
+            }
+            Call::RoomAdvance { pad, hash } => {
+                assert_eq!(pad & !0x1ff, 0);
+                if !std::mem::replace(&mut waiting[i], true) {
+                    h.sent[i].push_back((pad, hash));
+                }
+                let n = h.frames[i];
+                if h.past.len() == n && h.sent.iter().all(|s| !s.is_empty()) {
+                    let all: Vec<_> = h.sent.iter_mut().filter_map(|s| s.pop_front()).collect();
+                    assert!(all.iter().all(|a| a.1 == all[0].1), "different states in frame {n}");
+                    h.past.push([all[0].0, all[1].0, all[2].0, 0]);
+                }
+                let frame = h.past.get(n).copied();
+                if frame.is_some() {
+                    h.frames[i] += 1;
+                    waiting[i] = false;
+                }
+                postcard::to_allocvec(&frame).ok()
+            }
+            Call::Exit(e) | Call::Log(e) => panic!("{e}"),
+            _ => Some(vec![]),
+        }
+    });
+    let mut games = [Divide::open()?, Divide::open()?, Divide::open()?];
+    for (i, g) in games.iter_mut().enumerate() {
+        turn.set(i);
+        g.go(Page::Party);
+        g.party.way = if i == 0 { party::Way::Host } else { party::Way::Join };
+        g.party.setup.humans = 3;
+        // Each has settings of its own; the host's count.
+        g.options.goal = 1 + i as u8;
+        g.party.row = g.party.rows().len() - 1;
+        g.tick(&Input::default());
+        g.tick(&pads(button::START, 0));
+    }
+    let mut seen = 0;
+    for t in 0..9000u32 {
+        for (i, g) in games.iter_mut().enumerate() {
+            turn.set(i);
+            let pad = match t {
+                0..20 => 0,
+                20..24 if i > 0 => RIGHT,
+                40..44 => button::START,
+                44..160 => 0,
+                _ if (t / 40 + i as u32).is_multiple_of(3) => [RIGHT, LEFT, UP][i],
+                _ => [PUNCH, KICK, GRAB, GUARD][(t as usize / 20 + i) % 4] * u16::from(t % 20 < 5),
+            };
+            g.tick(&pads(pad, 0));
+            // Nobody can pause a room.
+            if t == 300 {
+                g.tick(&key(Key::Start));
+            }
+        }
+        if games.iter().all(|g| g.game.is_some()) {
+            seen += 1;
+        }
+        if t == 200 {
+            for g in &games {
+                let f = g.game.as_ref().context("No match")?;
+                assert_eq!((f.goal, f.players.len(), f.humans), (1, 4, 3));
+                assert_eq!(g.party.seat, games.iter().position(|o| std::ptr::eq(o, g)).unwrap_or(9));
+            }
+            for (i, g) in games.iter_mut().enumerate() {
+                turn.set(i);
+                g.draw([960., 540.])?;
+            }
+        }
+    }
+    println!("{seen} ticks, {:?}", games[0].game.as_ref().map(|f| (f.wins.clone(), f.ticks)));
+    assert!(seen > 1000);
+    Ok(())
+}
+
+#[test]
+fn the_multiplayer_pages_work_with_a_pad_alone() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut g = Divide::open()?;
+    let size = [960., 540.];
+    let press = |g: &mut Divide, bit: u16| {
+        // As the engine sends it: the pad and, for the menus, a key.
+        let key =
+            [(UP, Key::Up), (DOWN, Key::Down), (LEFT, Key::Left), (RIGHT, Key::Right), (button::START, Key::Start)];
+        let keys = key.iter().filter(|k| k.0 == bit).map(|k| (0, k.1)).collect();
+        g.tick(&Input { pads: [bit, 0, 0, 0], keys, ..Default::default() });
+        g.tick(&Input::default());
+    };
+    for b in [DOWN, DOWN, button::START] {
+        press(&mut g, b);
+    }
+    assert_eq!(g.page, Page::Party);
+    g.draw(size)?;
+    assert_eq!((g.party.setup.fighters, g.party.setup.humans), (4, 1));
+    // To the room code of a host, then its server.
+    press(&mut g, RIGHT);
+    for _ in 0..5 {
+        press(&mut g, DOWN);
+    }
+    g.party.code = [0; 5];
+    for b in [button::START, UP, UP, RIGHT, DOWN, button::START] {
+        press(&mut g, b);
+    }
+    assert_eq!(g.party.code(), "29000");
+    g.draw(size)?;
+    for b in [DOWN, button::START, RIGHT, UP, button::START] {
+        press(&mut g, b);
+    }
+    assert_eq!(g.party.server(), "137.000.000.001:03536");
+    // A name typed on a keyboard takes its place.
+    press(&mut g, button::START);
+    g.tick(&Input { text: "wss://a.example".into(), ..Default::default() });
+    g.draw(size)?;
+    press(&mut g, button::START);
+    assert_eq!(g.party.server(), "wss://a.example");
+    // Every mode here, to the match and back.
+    for (n, (count, teams)) in [(4, false), (4, true), (2, false)].into_iter().enumerate() {
+        g.party.close("");
+        g.party.way = party::Way::Here;
+        g.party.setup.humans = 1;
+        g.party.row = 1;
+        g.tick(&Input::default());
+        for _ in 0..usize::from(n > 0) {
+            press(&mut g, RIGHT);
+        }
+        g.party.row = g.party.rows().len() - 1;
+        press(&mut g, button::START);
+        assert_eq!(g.party.phase, party::Phase::Select);
+        g.draw(size)?;
+        for b in [RIGHT, DOWN, GRAB, button::START] {
+            press(&mut g, b);
+        }
+        assert_eq!(g.page, Page::Battle);
+        let f = g.game.as_ref().context("No match")?;
+        assert_eq!((f.mode, f.players.len(), f.teams), (Mode::Party, count, teams));
+        // The engine sends the key of the START that began it a tick later.
+        g.tick(&key(Key::Start));
+        assert!(!g.game.as_ref().is_some_and(|f| f.paused));
+        for t in 0..900 {
+            g.tick(&Input::default());
+            if t % 100 == 0 {
+                g.draw(size)?;
+            }
+        }
+        g.tick(&key(Key::Back));
+        assert_eq!((g.page, g.party.phase), (Page::Party, party::Phase::Setup));
+    }
+    g.tick(&key(Key::Back));
+    assert_eq!(g.page, Page::Title);
     Ok(())
 }

@@ -204,14 +204,14 @@ thread_local! {
 }
 
 impl Rules {
-    /// The rules of a fighter. The last two stay in memory.
+    /// The rules of a fighter. The last four stay in memory.
     pub fn load(id: usize) -> Result<Rc<Self>> {
         if let Some(r) = KEPT.with_borrow(|k| k.iter().find(|(n, _)| *n == id).map(|(_, r)| r.clone())) {
             return Ok(r);
         }
         let rules = Rc::new(Self::read(id)?);
         KEPT.with_borrow_mut(|k| {
-            k.truncate(1);
+            k.truncate(3);
             k.insert(0, (id, rules.clone()));
         });
         Ok(rules)
@@ -378,20 +378,21 @@ pub struct Throw {
     pub tracks: [Track; 2],
 }
 impl Throw {
-    /// What `id` can do to `victim`.
-    pub fn load(id: usize, victim: usize) -> Result<Rc<Vec<Self>>> {
+    /// What `id` can do to each of `victims`.
+    pub fn load(id: usize, victims: &[usize]) -> Result<Vec<Rc<Vec<Self>>>> {
         let mut r = Reader::open(&format!("rules/{}_throws.bin", crate::NAMES[id].to_ascii_lowercase()))?;
-        let mut out = Vec::new();
+        let mut out: Vec<_> = (0..crate::COUNT).map(|_| Vec::new()).collect();
         for _ in 0..r.count()? {
             let hurt = r.next()?;
-            for n in 0..crate::COUNT {
+            for (n, all) in out.iter_mut().enumerate() {
                 let place = r.array::<2>()?.map(f32::from);
                 let throw = Self { hurt, place, tracks: [Track::read(&mut r)?, Track::read(&mut r)?] };
-                if n == victim {
-                    out.push(throw);
+                if victims.contains(&n) {
+                    all.push(throw);
                 }
             }
         }
-        Ok(Rc::new(out))
+        let out: Vec<_> = out.into_iter().map(Rc::new).collect();
+        Ok(victims.iter().map(|&n| out[n].clone()).collect())
     }
 }

@@ -1,9 +1,9 @@
-//! Only the displayed stage and two active costumes stay resident.
+//! Only the displayed stage and the active costumes stay resident.
 use crate::{
     Catalog, Pick,
-    fight::{Fight, Phase},
+    fight::{Fight, Phase, Snapshot},
     model::Model,
-    player::{Ledge, Player},
+    player::{Ledge, MOST, Player},
     rules::UNIT,
     settings::Camera,
 };
@@ -29,7 +29,9 @@ fn overhang(p: &Player, mix: f32) -> f32 {
 
 #[derive(Default)]
 pub struct View {
-    slots: [Option<Model>; 3],
+    slots: [Option<Model>; 1 + MOST],
+    /// Where the camera looks and from how far, while it follows more than two.
+    seen: Option<(Vec2, f32)>,
 }
 
 impl View {
@@ -57,25 +59,22 @@ impl View {
         let dir = [0.32, 0.84, 0.43];
         s.lights[0] = Light { toward: dir, color: [0.51, 0.46, 0.41] };
         s.lights[1] = Light { toward: [-0.6, 0.45, -0.65], color: [0.24, 0.31, 0.48] };
-        if let Some(&a) = actors.first() {
-            s.shadow = Some(Shadow {
-                toward: dir,
-                floor: 0.,
-                alpha: 0.6,
-                around: [a, *actors.last().unwrap_or(&a)].map(|p| xyz(p, 0.).into()),
-            });
+        let corner = |pick: fn(Vec2, Vec2) -> Vec2| actors.iter().copied().reduce(pick);
+        if let (Some(a), Some(b)) = (corner(Vec2::min), corner(Vec2::max)) {
+            // Two are the corners themselves.
+            let [a, b] = if actors.len() < 3 { [actors[0], *actors.last().unwrap_or(&a)] } else { [a, b] };
+            s.shadow = Some(Shadow { toward: dir, floor: 0., alpha: 0.6, around: [a, b].map(|p| xyz(p, 0.).into()) });
         }
         for m in self.slots.iter().take(1 + actors.len()).flatten() {
             s.meshes.extend(m.meshes());
         }
         s
     }
-    pub fn battle(&mut self, data: &Catalog, picks: [Pick; 2], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
+    pub fn battle(&mut self, data: &Catalog, picks: &[Pick], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         let shot = f.displayed();
         self.stage(data, arena, shot.ticks)?;
-        let axis = shot.axis;
         let mut height = 0f32;
-        let mut at = [Vec2::ZERO; 2];
+        let mut at = vec![Vec2::ZERO; shot.players.len()];
         let mut lift = 0f32;
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
@@ -90,9 +89,10 @@ impl View {
                 };
                 Mat4::from_translation(xyz(pos, height)) * Mat4::from_rotation_y(turn)
             };
-            if let Some((h, t)) = shot.hold.and_then(|h| Some((h, h.shown(shot.mix)?))) {
+            let held = shot.holds.iter().flatten().find(|h| h.by == i || h.on == i);
+            if let Some((h, t)) = held.and_then(|h| Some((h, h.shown(shot.mix)?))) {
                 // Both play the throw around the thrower.
-                let throw = f.throws[h.by].get(h.throw).context("Missing throw")?;
+                let throw = f.throws[h.by][h.on].get(h.throw).context("Missing throw")?;
                 let track = &throw.tracks[usize::from(i != h.by)];
                 let poses = [track.pose(t as u16), track.pose(t as u16 + 1)];
                 let mat = place(&shot.players[h.by], 1.);
@@ -122,9 +122,55 @@ impl View {
             };
             m.blend(place(p, shot.mix), Some(n), time, previous, p.armor)?;
         }
+        let mut scene = if at.len() > 2 {
+            self.among(f, &shot, &at, height, lift.max(0.), aspect)
+        } else {
+            self.between(f, &shot, &at, height, lift, aspect)
+        };
+        if let Some(hit) = shot.impact {
+            let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
+            let pulse = (1. - hit.age as f32 / 10.).max(0.);
+            let color = glow * pulse * pulse * 1.8;
+            scene.flash = Some((color.into(), hit.point.into()));
+            scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
+        }
+        scene::show(Some(scene.clone()));
+        Ok(scene)
+    }
+    /// The picture of three or four: from higher, to tell who stands behind whom.
+    fn among(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, rise: f32, aspect: f32) -> Scene {
+        let mut shown: Vec<_> = (0..at.len()).filter(|&i| shot.players[i].alive()).map(|i| at[i]).collect();
+        if shown.is_empty() {
+            shown = at.to_vec();
+        }
+        let (axis, deep) = (shot.axis, shot.axis.perp());
+        let range = |v: Vec2| {
+            let along = shown.iter().map(|p| p.dot(v));
+            (along.clone().fold(f32::MAX, f32::min), along.fold(f32::MIN, f32::max))
+        };
+        let ((left, right), (far, near)) = (range(axis), range(deep));
+        let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
+        let zoom = if f.camera == Camera::Wide { 1.25 } else { 1. };
+        let middle = axis * (left + right) * 0.5 + deep * (far + near) * 0.5;
+        let need = ((right - left + 2.9) / (aspect * 0.62)).max(height * 2.3 + rise * 1.5) + (near - far) * 0.62;
+        // Those who fall out of the match let the camera go to the others, but not at once.
+        let (mid, distance) = match self.seen.filter(|_| intro == 0.) {
+            Some((mid, distance)) => (mid.lerp(middle, 0.08), distance + (need * zoom - distance) * 0.08),
+            None => (middle, need * zoom),
+        };
+        self.seen = Some((mid, distance));
+        let distance = distance + intro * 4.;
+        let angle = f.progress().map_or(0.7 * intro, |t| 0.4 - 0.6 * t);
+        let orbit = Vec2::from_angle(angle).rotate(deep);
+        let center = height * 0.5 + rise * 0.4;
+        let eye = xyz(mid + orbit * distance * 0.94, center + 0.5 + distance * 0.3 + intro * 3.);
+        self.show(eye, xyz(mid, center), at, shot.ticks)
+    }
+    fn between(&self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, lift: f32, aspect: f32) -> Scene {
+        let axis = shot.axis;
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
-        let over = shot.players.map(|p| overhang(&p, shot.mix));
+        let over = [0, 1].map(|i| overhang(&shot.players[i], shot.mix));
         let edge = over[0].max(over[1]);
         // Seen from outside the ring, a fighter below its edge is not behind the floor.
         let side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
@@ -148,16 +194,7 @@ impl View {
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
         let center = height * 0.56 + rise * 0.54 - edge * 0.8;
         let eye = xyz(mid + orbit * distance, center - 0.24 + intro * 5.2 + edge * 0.6);
-        let mut scene = self.show(eye, xyz(mid, center), &at, shot.ticks);
-        if let Some(hit) = shot.impact {
-            let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
-            let pulse = (1. - hit.age as f32 / 10.).max(0.);
-            let color = glow * pulse * pulse * 1.8;
-            scene.flash = Some((color.into(), hit.point.into()));
-            scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
-        }
-        scene::show(Some(scene.clone()));
-        Ok(scene)
+        self.show(eye, xyz(mid, center), at, shot.ticks)
     }
 
     /// Put the two unskinned busts on a common plane in the UI safe area.

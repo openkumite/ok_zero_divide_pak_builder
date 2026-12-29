@@ -1,7 +1,8 @@
 //! The screen uses a 960 x 540 safe area. The arena fills the display.
 use crate::{
     Divide, MENU, NAMES, Page,
-    fight::{Fight, Mode, Phase, Response},
+    fight::{Fight, Mode, Phase, Response, Snapshot},
+    party::{self, Party, Rule, Way},
     player::{FULL, Ledge},
     rules::Rules,
 };
@@ -15,6 +16,8 @@ const CYAN: Color = [88, 222, 255, 255];
 const NAVY: Color = [6, 17, 34, 243];
 const FAINT: Color = [151, 185, 206, 255];
 const DARK: Color = [4, 11, 22, 255];
+/// The four players'.
+const SEATS: [Color; 4] = [CYAN, GOLD, [131, 240, 122, 255], [255, 138, 196, 255]];
 
 struct Canvas {
     scale: f32,
@@ -349,7 +352,11 @@ impl Canvas {
         }
         let margin = self.y;
         self.y = 0.;
-        for (i, p) in f.players.iter().enumerate() {
+        let many = f.players.len() > 2;
+        if many {
+            self.panels(&g.party, f);
+        }
+        for (i, p) in f.players.iter().enumerate().filter(|_| !many) {
             let left = i == 0;
             let dir = if left { 1. } else { -1. };
             let color = if left { CYAN } else { GOLD };
@@ -427,13 +434,14 @@ impl Canvas {
                 self.text(edge, 99., 17., text, color, align);
             }
         }
-        self.rect([441., 22., 78., 41.], [4, 8, 19, 245]);
+        let row = if many { 90. } else { 42. };
+        self.rect([441., row - 20., 78., 41.], [4, 8, 19, 245]);
         let time = if f.mode == Mode::Practice || f.limit == 0 {
             "--".to_owned()
         } else {
             format!("{:02}", f.time.div_ceil(60))
         };
-        self.letters(480., 42., &time, [33., 33.], true, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
+        self.letters(480., row, &time, [33., 33.], true, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
         self.y = margin;
         if f.paused {
             self.rect(self.screen(), [3, 6, 15, 165]);
@@ -482,11 +490,22 @@ impl Canvas {
                 if n >= 45
                     && let Some(winner) = f.winner()
                 {
-                    self.letters(480., 324., NAMES[f.players[winner].fighter], [26., 28.], true, WHITE);
+                    let name = if f.teams {
+                        ["TEAM 1+3", "TEAM 2+4"][winner].to_owned()
+                    } else if f.mode == Mode::Party {
+                        format!("{}P {}", winner + 1, NAMES[f.players[winner].fighter])
+                    } else {
+                        NAMES[f.players[winner].fighter].to_owned()
+                    };
+                    self.letters(480., 324., &name, [26., 28.], true, WHITE);
                 }
                 if f.finished() && n >= 45 && f.mode != Mode::Demo {
                     self.footer(if f.mode == Mode::Arcade && f.wins[0] == f.goal {
                         "START / Enter   Advance       2 / I   Replay"
+                    } else if f.mode == Mode::Party && g.party.online() {
+                        "START / Enter   Select fighters\nSELECT / Esc twice   Leave the room"
+                    } else if f.mode == Mode::Party {
+                        "START / Enter   Select fighters\n2 / I   Replay       SELECT / Esc   Back"
                     } else {
                         "START / Enter   Rematch\n2 / I   Replay       SELECT / Esc   Title"
                     });
@@ -504,15 +523,185 @@ impl Canvas {
                     format!("PRACTICE   /   {}", ["STAND", "GUARD", "LOW GUARD"][f.dummy])
                 }
             }
-            Mode::Versus => return,
+            Mode::Party if g.party.leaving > 0 => "SELECT again: leave the room".into(),
+            Mode::Party if g.party.stalled > 30 => "Waiting for the others".into(),
+            Mode::Party | Mode::Versus => return,
             Mode::Solo => return,
             Mode::Demo => "DEMO    START to play".into(),
         };
-        if !(matches!(f.phase,Phase::Result(n) if n>=45) && f.finished() && f.mode != Mode::Demo) {
+        if !(matches!(f.phase,Phase::Result(n) if n>=45) && f.finished() && !matches!(f.mode, Mode::Demo | Mode::Party))
+        {
             let bottom = margin / self.scale;
             self.rect([345., 498. + bottom, 270., 31.], NAVY);
             self.center(513. + bottom, 15., caption, WHITE);
         }
+    }
+
+    /// The state of three or four, side by side.
+    fn panels(&mut self, party: &Party, f: &Fight) {
+        let n = f.players.len();
+        let w = 948. / n as f32;
+        for (i, p) in f.players.iter().enumerate() {
+            let (x, color) = (6. + w * i as f32, SEATS[i]);
+            let gone = !p.alive();
+            self.rect([x + 2., 8., w - 4., 55.], [4, 11, 22, 205]);
+            self.rect([x + 2., 8., 4., 55.], if f.teams { SEATS[i % 2] } else { color });
+            self.text(x + 14., 21., 17., seat(party, f, i), color, Align::Left);
+            self.text(x + w - 11., 21., 16., NAMES[p.fighter], if gone { FAINT } else { WHITE }, Align::Right);
+            let bar = w - 25.;
+            self.rect([x + 14., 34., bar, 13.], [55, 25, 35, 255]);
+            let part = |hp: i32| bar * hp.max(0) as f32 / FULL as f32;
+            self.rect([x + 14., 34., part(p.trailing_hp), 13.], [233, 83, 40, 255]);
+            self.rect(
+                [x + 14., 34., part(p.hp), 13.],
+                if p.hp > FULL / 5 { [255, 198, 37, 255] } else { [255, 97, 54, 255] },
+            );
+            for k in 0..f.goal {
+                let on = k < f.wins[f.side(i)];
+                self.ribbon([x + 14. + k as f32 * 17., 51., 11., 8.], 3., if on { GOLD } else { [92, 108, 130, 235] });
+            }
+            let label = if p.out {
+                "RING OUT"
+            } else if p.hp < 0 {
+                "K.O."
+            } else if matches!(p.ledge, Some(Ledge::Grab | Ledge::Hang)) {
+                "TAP TO CLIMB"
+            } else {
+                ""
+            };
+            self.text(x + w - 11., 55., 12., label, GOLD, Align::Right);
+        }
+    }
+    /// Who is who, over their heads.
+    fn tags(&mut self, scene: &Scene, party: &Party, f: &Fight, shown: &Snapshot, size: [f32; 2]) {
+        for (i, p) in shown.players.iter().enumerate().filter(|(_, p)| p.alive()) {
+            let (pos, height, _) = p.placed(shown.mix);
+            let head = if p.felled(&f.rules[i]) { 1.2 } else { 2.75 };
+            let Some(c) = project(scene, Vec3::new(pos.x, height + head, pos.y), size) else { continue };
+            let color = SEATS[i];
+            let d = 6. * self.scale;
+            self.list.push(Draw::Polygon {
+                corners: vec![[c.x - d, c.y - d], [c.x + d, c.y - d], [c.x, c.y + d * 0.6]],
+                color,
+            });
+            let at = [(c.x - self.x) / self.scale, (c.y - self.y) / self.scale - 15.];
+            let text = seat(party, f, i);
+            let w = text.len() as f32 * 9. + 8.;
+            self.rect([at[0] - w * 0.5, at[1] - 9., w, 18.], [4, 11, 22, 170]);
+            self.text(at[0], at[1], 15., text, color, Align::Center);
+        }
+    }
+    fn party(&mut self, g: &Divide) {
+        let p = &g.party;
+        self.rect(self.screen(), [0, 0, 0, 255]);
+        self.image(2, self.screen());
+        match p.phase {
+            party::Phase::Select | party::Phase::Battle => self.seats(p),
+            party::Phase::Waiting => {
+                self.letters(480., 90., "MULTIPLAYER", [26., 28.], true, WHITE);
+                self.rect([230., 150., 500., 230.], [0, 0, 0, 190]);
+                self.letters(480., 195., &format!("ROOM {}", p.code()), [24., 30.], true, GOLD);
+                let people = p.setup.humans;
+                self.center(255., 21., format!("{} of {people} players are here", p.connected.max(1)), WHITE);
+                self.center(300., 15., p.server(), FAINT);
+                self.center(345., 16., "SELECT / Esc   Leave", CYAN);
+            }
+            party::Phase::Setup => {
+                self.letters(480., 62., "MULTIPLAYER", [26., 28.], true, WHITE);
+                self.rect([165., 100., 630., 350.], [0, 0, 0, 185]);
+                let s = &p.setup;
+                for (i, row) in p.rows().iter().enumerate() {
+                    let y = 128. + 41. * i as f32;
+                    let on = i == p.row;
+                    if on {
+                        self.rect([173., y - 18., 614., 36.], [22, 58, 92, 255]);
+                        self.rect([173., y - 18., 4., 36.], GOLD);
+                    }
+                    let (name, value) = match row {
+                        party::Row::Way => {
+                            ("PLAY ON", ["THIS DEVICE", "HOST A ROOM", "JOIN A ROOM"][p.way as usize].to_owned())
+                        }
+                        party::Row::Rule => ("MODE", s.rule.label().to_owned()),
+                        party::Row::Fighters => ("FIGHTERS", s.fighters.to_string()),
+                        party::Row::Players if p.way == Way::Join => ("PLAYERS", format!("{} IN THE ROOM", s.humans)),
+                        party::Row::Players => {
+                            let cpu = s.fighters - s.humans;
+                            let rest = if cpu > 0 { format!("  +  {cpu} CPU") } else { String::new() };
+                            ("PLAYERS", format!("{}{rest}", s.humans))
+                        }
+                        party::Row::Arena => ("ARENA", format!("{:02}", s.arena + 1)),
+                        party::Row::Code => ("ROOM CODE", p.code()),
+                        party::Row::Server => ("SERVER", p.server()),
+                        party::Row::Play => {
+                            (["CHOOSE FIGHTERS", "OPEN THE ROOM", "JOIN THE ROOM"][p.way as usize], String::new())
+                        }
+                    };
+                    self.text(195., y, 18., name, if on { GOLD } else { CYAN }, Align::Left);
+                    let size = 19.;
+                    // Each letter apart: the digit being changed is marked.
+                    let tail: String = value.chars().rev().take(32).collect::<Vec<_>>().into_iter().rev().collect();
+                    for (n, c) in tail.chars().enumerate() {
+                        let x = 415. + 11.4 * n as f32;
+                        if on && p.caret() == Some(n) {
+                            self.rect([x - 6.5, y - 14., 13., 28.], GOLD);
+                            self.text(x, y, size, c, DARK, Align::Center);
+                        } else {
+                            self.text(x, y, size, c, WHITE, Align::Center);
+                        }
+                    }
+                }
+                let hint = if !p.note.is_empty() {
+                    p.note.chars().take(76).collect()
+                } else if p.digit.is_some() {
+                    "Left / Right   Digit      Up / Down   Change\nSTART / 4   Done".into()
+                } else {
+                    "Up / Down   Move      Left / Right   Change\nSTART / 4   Confirm      SELECT / Esc   Back"
+                        .to_owned()
+                };
+                let color = if p.note.is_empty() { WHITE } else { GOLD };
+                for (n, line) in hint.lines().enumerate() {
+                    self.center(478. + 22. * n as f32, 14., line, color);
+                }
+            }
+        }
+    }
+    fn seats(&mut self, p: &Party) {
+        let s = &p.setup;
+        self.letters(480., 40., s.rule.label(), [24., 27.], true, WHITE);
+        let w = 912. / s.fighters as f32;
+        for i in 0..s.fighters {
+            let (x, pick, color) = (24. + w * i as f32, p.picks[i], SEATS[i]);
+            let mid = x + w * 0.5;
+            self.rect([x + 5., 68., w - 10., 252.], if p.ready[i] { color } else { [66, 71, 81, 255] });
+            self.rect([x + 8., 71., w - 16., 246.], DARK);
+            let who = if i >= s.humans {
+                "CPU".to_owned()
+            } else if p.online() && p.seat == i {
+                format!("{}P  YOU", i + 1)
+            } else {
+                format!("{}P", i + 1)
+            };
+            self.text(mid, 90., 20., who, color, Align::Center);
+            let face = (w - 30.).min(172.);
+            self.image(11 + pick.id as u32, [mid - face * 0.5, 105., face, face * 0.84]);
+            self.letters(mid, 266., NAMES[pick.id], [19., 22.], true, WHITE);
+            let state = if p.ready[i] {
+                "READY"
+            } else if pick.costume == 1 {
+                "2P COLOR"
+            } else {
+                "1P COLOR"
+            };
+            self.text(mid, 289., 15., state, if p.ready[i] { GOLD } else { FAINT }, Align::Center);
+            if s.rule == Rule::Teams {
+                self.rect([x + 8., 303., w - 16., 14.], SEATS[i % 2]);
+                self.text(mid, 310., 12., ["TEAM 1+3", "TEAM 2+4"][i % 2], DARK, Align::Center);
+            }
+        }
+        let others = if s.humans < s.fighters { "      2   Change CPU" } else { "" };
+        self.footer(format!(
+            "Left / Right   Fighter      Up / Down   Color{others}\nSTART / 3 / 4   Ready      1   Cancel      SELECT / Esc   Back"
+        ));
     }
 
     /// A shot in flight: a glow, as the disc's own sprites for them are not converted.
@@ -564,6 +753,29 @@ impl Canvas {
     }
 }
 
+/// Where on the screen a place is.
+fn project(scene: &Scene, place: Vec3, [w, h]: [f32; 2]) -> Option<Vec2> {
+    let eye = Vec3::from(scene.eye);
+    let forward = (Vec3::from(scene.target) - eye).normalize();
+    let right = forward.cross(Vec3::Y).normalize();
+    let spot = place - eye;
+    let depth = spot.dot(forward);
+    let k = 0.5 * h / (depth * (scene.fov * 0.5).tan());
+    let up = right.cross(forward);
+    (depth > 0.1).then(|| Vec2::new(w, h) * 0.5 + Vec2::new(spot.dot(right), -spot.dot(up)) * k)
+}
+
+/// What a fighter is called in a match of more than two.
+fn seat(party: &Party, f: &Fight, i: usize) -> String {
+    if i >= f.humans {
+        format!("CPU{}", i + 1)
+    } else if party.online() && party.seat == i {
+        "YOU".into()
+    } else {
+        format!("{}P", i + 1)
+    }
+}
+
 /// Where an attack has to be guarded.
 fn height(rules: &Rules, id: u16) -> String {
     let Some(m) = rules.get(id) else { return String::new() };
@@ -584,18 +796,22 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> 
     match g.page {
         Page::Title | Page::Mode | Page::Options => s.title(g),
         Page::Duel => s.select(g, 0),
+        Page::Party => s.party(g),
         Page::Briefing => s.briefing(g),
         Page::Select(i) => s.select(g, i),
         Page::Battle => {
             if let Some(f) = &g.game {
                 let shown = f.displayed();
-                for shot in shown.shots.into_iter().flatten() {
+                for shot in shown.shots.iter().flatten() {
                     if let Some(c) = camera {
                         s.shot(c, shot.place, [w, h]);
                     }
                 }
                 if let (Some(c), Some(hit)) = (camera, shown.impact) {
                     s.impact(c, hit, [w, h]);
+                }
+                if let Some(c) = camera.filter(|_| shown.players.len() > 2) {
+                    s.tags(c, &g.party, f, &shown, [w, h]);
                 }
                 s.hud(g, f);
             }

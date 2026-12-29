@@ -22,10 +22,11 @@ impl Cpu {
     }
     /// The pad for a step, forward being where the fighter looks.
     pub fn input(&mut self, i: usize, ring: &Ring, skill: u8, seed: &mut u32) -> u16 {
-        let (me, other) = (&ring.players[i], &ring.players[1 - i]);
-        let (rules, theirs) = (ring.rules[i], ring.rules[1 - i]);
+        let me = &ring.players[i];
+        let other = &ring.players[me.foe];
+        let (rules, theirs) = (ring.rules[i], ring.rules[me.foe]);
         let (Some(own), Some(foe)) = (rules.get(me.id), theirs.get(other.id)) else { return 0 };
-        let gap = ring.gap();
+        let gap = ring.gap(i);
         *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
         let roll = (*seed >> 16) % 100;
         let skill = u32::from(skill.min(9));

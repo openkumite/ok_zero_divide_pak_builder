@@ -3,6 +3,8 @@
 use crate::rules::{Rules, UNIT, pad};
 use glam::Vec2;
 
+/// The most fighters in a match.
+pub const MOST: usize = 4;
 pub const FULL: i32 = 208;
 pub const ARMOR: u8 = 127;
 /// Half the ring's side.
@@ -68,8 +70,14 @@ pub struct Player {
     pub queued: Option<u16>,
     /// A grab about to connect.
     pub grab: Option<(u16, i8)>,
-    /// The last blow taken: one counts once.
-    pub taken: i16,
+    /// The last blow taken from each: one counts once.
+    pub taken: [i16; MOST],
+    /// The one it fights, the one who threw it last, and whether a throw holds it.
+    pub foe: usize,
+    pub thrower: usize,
+    pub bound: bool,
+    /// Steps left to turn to another opponent.
+    pub swing: u8,
     pub combo: u8,
     pub ledge: Option<Ledge>,
     pub out: bool,
@@ -93,9 +101,8 @@ pub fn heading(v: Vec2) -> i32 {
 }
 
 impl Player {
-    pub fn new(fighter: usize, x: f32) -> Self {
-        let look = heading(Vec2::new(-x, 0.));
-        let pos = Vec2::new(x, 0.);
+    pub fn new(fighter: usize, pos: Vec2, foe: usize, at: Vec2) -> Self {
+        let look = heading(at - pos);
         Self {
             fighter,
             pos,
@@ -109,7 +116,7 @@ impl Player {
             push: look,
             quarter: 0,
             away: false,
-            mirrored: x > 0.,
+            mirrored: pos.x > at.x,
             hp: FULL,
             balance: FULL,
             armor: [ARMOR; 3],
@@ -126,7 +133,11 @@ impl Player {
             reaction: None,
             queued: None,
             grab: None,
-            taken: -1,
+            taken: [-1; MOST],
+            foe,
+            thrower: foe,
+            bound: false,
+            swing: 0,
             combo: 0,
             ledge: None,
             out: false,
@@ -169,6 +180,14 @@ impl Player {
             _ => (0, false),
         };
     }
+    /// The same fighter as one at `other` sees it.
+    pub fn seen(mut self, other: Vec2) -> Self {
+        self.face(other);
+        self
+    }
+    pub fn alive(&self) -> bool {
+        self.hp >= 0 && !self.out
+    }
     /// What the pad says to a fighter looking left or right.
     pub fn read(&self, held: u16) -> u16 {
         if !self.mirrored {
@@ -179,22 +198,22 @@ impl Player {
     }
 }
 
-/// What both fighters share in a step.
+/// What the fighters share in a step.
 pub struct Ring<'a> {
-    pub players: &'a mut [Player; 2],
-    pub rules: [&'a Rules; 2],
+    pub players: &'a mut [Player],
+    pub rules: Vec<&'a Rules>,
     /// The pads, the latest first.
-    pub history: [&'a [u16]; 2],
+    pub history: Vec<&'a [u16]>,
     /// Who may still act: nobody but the winner once the round is over.
-    pub live: [bool; 2],
-    pub shot: [bool; 2],
+    pub live: Vec<bool>,
+    pub shot: Vec<bool>,
 }
 
 impl Ring<'_> {
     pub fn start(&mut self, i: usize, id: u16) {
         let rules = self.rules[i];
         let Some(m) = rules.get(id) else { return };
-        let gap = self.gap();
+        let gap = self.gap(i);
         let p = &mut self.players[i];
         // Moves that turn round swap the pose at once.
         let turned = (p.heading - p.last.2 + TURN / 2).rem_euclid(TURN) - TURN / 2;
@@ -221,15 +240,21 @@ impl Ring<'_> {
             p.speed = if ticks > 0. { gap.min(3000.) / ticks } else { 0. };
         }
         let class = m.class();
-        if class & 0x8001 == 0 {
-            self.players[1 - i].taken = m.id();
-        } else if class & 1 != 0 {
-            self.players[1 - i].taken = -1;
+        let taken = if class & 0x8001 == 0 { m.id() } else { -1 };
+        if class & 0x8001 != 0x8000 {
+            self.players.iter_mut().for_each(|p| p.taken[i] = taken);
         }
     }
-    /// Between the fighters, in units.
-    pub fn gap(&self) -> f32 {
-        self.players[0].pos.distance(self.players[1].pos) / UNIT
+    /// Between a fighter and its opponent, in units.
+    pub fn gap(&self, i: usize) -> f32 {
+        let p = &self.players[i];
+        p.pos.distance(self.players[p.foe].pos) / UNIT
+    }
+    /// From where its opponent sees `i`, who may look at another one.
+    fn quarters(&self, i: usize) -> (u8, u8) {
+        let p = &self.players[i];
+        let other = self.players[p.foe];
+        (p.quarter, if other.foe == i { other.quarter } else { other.seen(p.pos).quarter })
     }
     fn held(&self, i: usize, ago: usize) -> u16 {
         self.players[i].read(self.history[i].get(ago).copied().unwrap_or(0))
@@ -242,9 +267,9 @@ impl Ring<'_> {
     }
     /// Whether the fighters stand as a move wants them.
     pub fn allows(&self, i: usize, id: u16) -> bool {
-        let (p, other) = (&self.players[i], &self.players[1 - i]);
+        let p = &self.players[i];
         let Some(m) = self.rules[i].get(id) else { return false };
-        let (range, gap) = (f32::from(m.range()), self.gap());
+        let (range, gap) = (f32::from(m.range()), self.gap(i));
         if (range > 0. && gap >= range) || (range < 0. && gap <= -range) {
             return false;
         }
@@ -252,24 +277,27 @@ impl Ring<'_> {
             return p.away;
         }
         if m.flags() & 0x2000 != 0 {
-            let theirs = self.rules[1 - i].get(other.id).map_or(0, |m| m.kind());
+            let theirs = self.rules[p.foe].get(self.players[p.foe].id).map_or(0, |m| m.kind());
             return theirs & 0x4000 != 0 && (m.kind() & 0x400 == 0 || theirs & 0x800 == 0);
         }
         if m.throws() {
-            return stands(m.next[5]) == (p.quarter, other.quarter);
+            return stands(m.next[5]) == self.quarters(i);
         }
         m.class() & 0x80 == 0 || !self.shot[i]
     }
     /// Whether a grab of the opponent holds (0x8004bcbc); otherwise whether it is only too late.
     pub fn grabs(&self, i: usize, id: u16) -> Result<(), bool> {
-        let (p, other) = (&self.players[i], &self.players[1 - i]);
-        let (Some(m), Some(o)) = (self.rules[i].get(id), self.rules[1 - i].get(other.id)) else { return Err(false) };
-        let near = self.live == [true; 2]
+        let p = &self.players[i];
+        let other = &self.players[p.foe];
+        let (Some(m), Some(o)) = (self.rules[i].get(id), self.rules[p.foe].get(other.id)) else { return Err(false) };
+        let near = self.live[i]
+            && self.live[p.foe]
+            && !other.bound
             && p.grounded()
             && other.grounded()
             && other.marks & 0x7000 == 0
             && other.reaction.is_none()
-            && self.gap() < f32::from(m.range());
+            && self.gap(i) < f32::from(m.range());
         if !near {
             return Err(false);
         }
@@ -278,7 +306,7 @@ impl Ring<'_> {
             // These catch a punch or a kick.
             (catch @ (0x10 | 0x20), _) => {
                 let bit = if catch == 0x10 { 0x400 } else { 0x800 };
-                let earlier = self.rules[1 - i].get(other.before).map_or(0, |m| m.class());
+                let earlier = self.rules[p.foe].get(other.before).map_or(0, |m| m.class());
                 class & bit != 0 || (earlier & bit != 0 && other.tick < 7)
             }
             (_, 8..) => class & 0x100 != 0 || (class & 0x8000 != 0 && flags & 0x400 != 0),
@@ -287,7 +315,7 @@ impl Ring<'_> {
                 flags & 0x800 != 0 || (class & 0x8000 != 0 && flags & 0x200 != 0 && !rising)
             }
         };
-        if open && stands(m.next[5]) == (p.quarter, other.quarter) { Ok(()) } else { Err(true) }
+        if open && stands(m.next[5]) == self.quarters(i) { Ok(()) } else { Err(true) }
     }
     /// The move that follows the one that ended.
     fn follow(&self, i: usize) -> u16 {
@@ -320,7 +348,7 @@ impl Ring<'_> {
         }] as u16
     }
     fn turn_round(&mut self, i: usize) {
-        let other = self.players[1 - i].pos;
+        let other = self.players[self.players[i].foe].pos;
         let p = &mut self.players[i];
         p.heading = (p.heading + TURN / 2).rem_euclid(TURN);
         p.mirrored = !p.mirrored;

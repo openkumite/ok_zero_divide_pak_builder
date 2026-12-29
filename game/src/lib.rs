@@ -1,7 +1,8 @@
-//! An offline OpenKumite game using the player's converted Zero Divide disc.
+//! An OpenKumite game using the player's converted Zero Divide disc.
 mod cpu;
 mod fight;
 mod model;
+mod party;
 mod player;
 mod rules;
 mod settings;
@@ -18,7 +19,7 @@ const NAMES: [&str; 11] = ["ZERO", "TAU", "WILD3", "IO", "EOS", "CYGNUS", "DRACO
 const COUNT: usize = NAMES.len();
 const STAGES: usize = 10;
 const MENU: [&str; 5] = ["ARCADE", "VS CPU", "VS PLAYER", "PRACTICE", "MOTION GALLERY"];
-const FRONT: [&str; 3] = ["1 PLAYER", "VS PLAY", "OPTION"];
+const FRONT: [&str; 4] = ["1 PLAYER", "VS PLAY", "MULTIPLAYER", "OPTION"];
 const STANDARD: usize = 8;
 const SELECT_TICKS: u32 = 99 * 60;
 const EXTRAS: [usize; 3] = [1, 3, 4];
@@ -106,6 +107,7 @@ enum Page {
     Briefing,
     Select(usize),
     Arena,
+    Party,
     Battle,
     Gallery,
     Clear,
@@ -116,6 +118,7 @@ struct Divide {
     view: view::View,
     page: Page,
     options: settings::Settings,
+    party: party::Party,
     cursor: usize,
     front: usize,
     extra: usize,
@@ -181,6 +184,7 @@ impl Divide {
             view: Default::default(),
             page: Page::Title,
             options: settings::Settings::default(),
+            party: party::Party::new(),
             cursor: 0,
             front: 0,
             extra: 0,
@@ -205,7 +209,7 @@ impl Divide {
     fn music(&mut self) {
         let n = match self.page {
             Page::Title | Page::Mode | Page::Options => 1,
-            Page::Battle | Page::Gallery => 5 + self.arena,
+            Page::Battle | Page::Gallery => 5 + self.stage(),
             Page::Clear => 3,
             _ => 2,
         };
@@ -270,11 +274,53 @@ impl Divide {
         self.cursor = match mode {
             Mode::Arcade => 0,
             Mode::Solo | Mode::Demo => 1,
-            Mode::Versus => 2,
+            Mode::Versus | Mode::Party => 2,
             Mode::Practice => 3,
         };
         sdk::share_keyboard(mode == Mode::Versus);
         self.go(if mode == Mode::Arcade { Page::Briefing } else { Page::Battle });
+    }
+    /// The arena of the match.
+    fn stage(&self) -> usize {
+        if self.game.as_ref().is_some_and(|g| g.mode == Mode::Party) { self.party.setup.arena } else { self.arena }
+    }
+    fn begin_party(&mut self) {
+        let s = self.party.setup;
+        let ids: Vec<_> = self.party.picks[..s.fighters].iter().map(|p| p.id).collect();
+        let mut game = match Fight::among(Mode::Party, &ids, s.rule == party::Rule::Teams) {
+            Ok(game) => game,
+            Err(e) => {
+                sdk::exit(&format!("Zero Divide: {e:#}"));
+                return;
+            }
+        };
+        (game.humans, game.skill, game.seed) = (s.humans, s.skill, s.seed);
+        (game.goal, game.armor, game.camera) = (s.goal, s.armor, self.options.camera);
+        (game.limit, game.time) = (s.seconds * 60, s.seconds * 60);
+        self.game = Some(game);
+        self.go(Page::Battle);
+    }
+    fn party(&mut self, input: &Input) {
+        if self.page == Page::Party {
+            if input.keys.iter().any(|k| k.0 == 0) {
+                play(13, 0.3);
+            }
+            match self.party.tick(input, &self.options) {
+                party::News::None => {}
+                party::News::Begin => self.begin_party(),
+                party::News::Leave => self.go(Page::Title),
+            }
+            sdk::share_keyboard(self.page != Page::Title && !self.party.online() && self.party.setup.humans > 1);
+            return;
+        }
+        let Some(g) = &self.game else { return };
+        let over = matches!(g.phase, fight::Phase::Result(n) if n >= 45) && g.finished();
+        if let Some(input) = self.party.match_input(input, &self.options, (g.hash(), over)) {
+            self.battle(&input);
+        }
+        if self.party.phase == party::Phase::Setup {
+            self.go(Page::Party);
+        }
     }
     fn quick(&mut self, demo: bool) {
         self.cursor = 1;
@@ -317,7 +363,14 @@ impl Divide {
                     match self.pause_choice {
                         1 => {
                             self.bout = 0;
-                            let destination = if g.mode == Mode::Versus { Page::Duel } else { Page::Select(0) };
+                            let destination = match g.mode {
+                                Mode::Versus => Page::Duel,
+                                Mode::Party => {
+                                    self.party.select();
+                                    Page::Party
+                                }
+                                _ => Page::Select(0),
+                            };
                             self.go(destination);
                         }
                         2 => self.go(Page::Title),
@@ -351,9 +404,18 @@ impl Divide {
                 play(sound, if heavy { 0.94 } else { 0.79 });
             }
             Event::Finish(_) => play(3, 0.8),
+            Event::Leave if g.mode == Mode::Party => {
+                self.party.close("");
+                self.go(Page::Party);
+            }
             Event::Leave => self.go(Page::Title),
             Event::Continue => {
                 let mode = g.mode;
+                if mode == Mode::Party {
+                    self.party.select();
+                    self.go(Page::Party);
+                    return;
+                }
                 if mode == Mode::Arcade && g.wins[0] == g.goal {
                     self.arcade_score = g.score[0];
                     self.bout += 1;
@@ -437,6 +499,10 @@ impl Divide {
                     Key::Start | Key::Button(2) => match self.front {
                         0 => self.choose(0),
                         1 => self.choose(2),
+                        2 => {
+                            self.party.close("");
+                            self.go(Page::Party);
+                        }
                         _ => {
                             self.option = 0;
                             self.go(Page::Options);
@@ -527,12 +593,16 @@ impl Divide {
                     self.go(Page::Title);
                 }
             }
-            Page::Battle => {}
+            Page::Battle | Page::Party => {}
         }
     }
     fn tick(&mut self, input: &Input) {
         let old = self.picks;
-        if self.page == Page::Battle {
+        let party = self.game.as_ref().is_some_and(|g| g.mode == Mode::Party);
+        if self.page == Page::Party || (party && self.page == Page::Battle) {
+            self.clock = self.clock.wrapping_add(1);
+            self.party(input);
+        } else if self.page == Page::Battle {
             self.battle(input);
         } else if self.page == Page::Duel {
             self.clock = self.clock.wrapping_add(1);
@@ -574,7 +644,7 @@ impl Divide {
         let mut camera = None;
         let t = self.clock as f32;
         match self.page {
-            Page::Title | Page::Mode | Page::Options => sdk::scene::show(None),
+            Page::Title | Page::Mode | Page::Options | Page::Party => sdk::scene::show(None),
             Page::Briefing => {
                 self.view.preview(&self.data, self.arena, None, 0, self.clock, [t * 0.003, 17., 0.])?;
             }
@@ -588,7 +658,8 @@ impl Divide {
             )?,
             Page::Battle => {
                 let g = self.game.as_ref().context("Missing fight")?;
-                camera = Some(self.view.battle(&self.data, self.picks, self.arena, g, aspect)?);
+                let picks = if g.mode == Mode::Party { &self.party.picks[..] } else { &self.picks[..] };
+                camera = Some(self.view.battle(&self.data, picks, self.stage(), g, aspect)?);
             }
             Page::Arena => {
                 self.view.preview(&self.data, self.arena, None, 0, self.clock, [t * 0.004, 17., 0.])?;
