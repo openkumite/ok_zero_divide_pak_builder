@@ -1,5 +1,4 @@
-//! Session settings. Map the selected physical layout to the simulation's
-//! punch, kick, guard and heavy bits before detecting new button presses.
+//! Session settings.
 use crate::cycle;
 
 pub const ITEMS: [&str; 12] = [
@@ -61,7 +60,7 @@ impl Default for Settings {
             seconds: 60,
             camera: Camera::Normal,
             health: [100; 2],
-            classic: true,
+            classic: false,
             armor: false,
             music: true,
             bonus: false,
@@ -115,22 +114,7 @@ impl Settings {
         .to_string()
     }
     pub fn buttons(self, pad: u16) -> u16 {
-        if !self.classic {
-            return pad;
-        }
-        let mut out = pad & !15;
-        if pad & 1 != 0 {
-            out |= 4;
-        }
-        if pad & 6 != 0 {
-            out |= 1;
-        }
-        if pad & 8 != 0 {
-            out |= 2;
-        }
-        if out & 3 == 3 {
-            out |= 8;
-        }
-        out
+        // The disc's three buttons; a fourth one throws.
+        if self.classic { pad & !crate::fight::GRAB } else { pad }
     }
 }

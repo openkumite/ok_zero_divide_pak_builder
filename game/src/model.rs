@@ -312,6 +312,23 @@ impl Model {
                 a.t = b.t.lerp(a.t, mix);
             }
         }
+        self.put(placement, &local, &weights, armor)
+    }
+    /// A pose of a paired motion, `mix` of the way from one step to the next: a rotation and a place for each bone.
+    pub fn throw(&mut self, placement: Mat4, poses: [&[[i16; 7]]; 2], mix: f32, armor: [u8; 3]) -> Result<()> {
+        let mut local = self.rest.clone();
+        let read = |[x, y, z, w, a, b, c]: [i16; 7]| {
+            let turn = Quat::from_array([x, y, z, w].map(f32::from)).normalize();
+            (turn, Vec3::from([a, b, c].map(f32::from)) * crate::rules::UNIT)
+        };
+        for ((&(node, _), &from), &to) in self.skin.iter().zip(poses[0]).zip(poses[1]) {
+            let (a, b) = (read(from), read(to));
+            local[node] = Local { r: a.0.slerp(b.0, mix), t: a.1.lerp(b.1, mix) };
+        }
+        let weights = vec![vec![]; local.len()];
+        self.put(placement, &local, &weights, armor)
+    }
+    fn put(&mut self, placement: Mat4, local: &[Local], weights: &[Vec<f32>], armor: [u8; 3]) -> Result<()> {
         let mut world = vec![Mat4::IDENTITY; local.len()];
         for &(i, parent) in &self.order {
             let n = local[i];

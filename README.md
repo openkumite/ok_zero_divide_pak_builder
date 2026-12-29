@@ -6,7 +6,8 @@ no game data. Keep the resulting pak for your own use.
 
 The [converter](https://github.com/openkumite/ok_zero_divide_converter) supplies the models,
 animations, pictures and audio. The game runs as a Rust WebAssembly module inside OpenKumite.
-It uses original combat rules and requires no PlayStation BIOS or emulator.
+The fights follow the disc's own rules: its commands, moves, hit volumes, damage and throws.
+It requires no PlayStation BIOS or emulator.
 
 ## Build and play
 
@@ -26,8 +27,8 @@ cargo run --locked --release -- zd out/zd.pak --zd "/path/to/Zero Divide (USA).z
 openkumite out/zd.pak
 ```
 
-The CLI also accepts a directory containing the CUE and BIN. The full pak is about 785 MB.
-Add `--without zd/music` to make a 104 MB pak that retains sound effects and voices.
+The CLI also accepts a directory containing the CUE and BIN. The full pak is about 814 MB.
+Add `--without zd/music` to make a 132 MB pak that retains sound effects and voices.
 Allow extra space beside the destination for work files and archive extraction. A failed
 conversion leaves the previous finished pak intact.
 
@@ -49,7 +50,7 @@ The three entries are **1 Player**, **VS Play** and **Option**. **U** opens Extr
   armor damage and music. Use Left / Right to change a setting. Settings last
   for the session. Each VS handicap sets that player’s starting health to 100,
   75, 50 or 25 percent each round. The defaults are normal difficulty, first to
-  two rounds, 60 seconds, normal camera, three-button controls, armor damage
+  two rounds, 60 seconds, normal camera, four-button controls, armor damage
   off and music on.
 - **Option → Extras** includes VS CPU, Practice and Motion Gallery. VS CPU and Practice let you
   select both fighters and the arena. Practice shows startup frames and damage. Pause
@@ -69,49 +70,39 @@ Wide shows more of the arena.
 
 OpenKumite pad buttons 1 through 4 correspond to U, I, J and K on a solo keyboard.
 In Versus, P1 uses WASD with F, G, V and B. P2 uses the arrows with semicolon, quote,
-period and slash. The three-button layout has two punch buttons. The four-button
-layout keeps the previous separate heavy attack.
+period and slash. The buttons are those of the PlayStation pad: 1 is square, 2 triangle, 3 cross
+and 4 circle. The disc leaves triangle free; here it throws. **Option → Key Setting → 3 Button**
+turns that off.
 
-| Action | Three-button keyboard | Four-button keyboard |
+| Action | Button | Solo key |
 | --- | --- | --- |
-| Approach or retreat | Left / Right | Left / Right |
+| Guard | 1 (square) | U |
+| Throw | 2 (triangle), or 1 + 4 | I, or U + K |
+| Kick | 3 (cross) | J |
+| Punch | 4 (circle) | K |
 | Jump or crouch | Up / Down | Up / Down |
-| Dash or backdash | Double-tap Left / Right | Double-tap Left / Right |
-| Punch | J or I | U |
-| Kick | K | I |
-| Heavy | J + K | K |
-| Low strike / sweep | Down + J / K | Down + U / I |
-| Lunge / drive | Forward + J / K | Forward + U / I |
-| Hook / roundhouse | Back + J / K | Back + U / I |
-| Finisher | Forward + J + K | Forward + K |
-| Jump kick | Up + K | Up + I |
-| Throw or break a throw | U + J | J + U |
-| Guard / guard low | U / Down + U | J / Down + J |
-| Quick rise | Tap U on landing | Tap J on landing |
-| Climb from the edge | Hold U | Hold J |
+| Dash or backdash | Forward or back twice | |
+| Sidestep | Down, Down, 1 or Up, Up, 1 | |
+| Get up or climb back sooner | Tap the buttons | |
 
-**Forward** means toward the opponent. Jump diagonally with Up and a direction.
-Tap Up for a short hop. Hold Up through takeoff for a high jump and
-keep holding to repeat after landing. Time an air attack for the descent to hit
-a grounded opponent. On a pad, use L1 / R1 to circle when those buttons are available.
+**Forward** means toward the opponent. Every fighter has its own commands and strings: pause and
+press 1 for the list, with the height and the damage of each. A command written `F F P` is
+forward, forward, punch. Release Up early for a short hop.
+
+On a touch screen the on-screen pad works in the menus and in fights. Its face buttons are
+numbered 1 through 4, START confirms and SELECT goes back.
 
 Press Enter to pause. U opens the move list, J restarts and Enter confirms a menu choice.
 At the end of a match, I replays the finish at half speed. Enter returns to the result.
 
-Tap punch three times for a jab, hook and advancing punch. This string can
-continue through a miss or block. Other chains require a hit. In close range try
-punch, kick, heavy. Press the next button when a hit lands.
+A standing guard stops high and mid attacks, a low guard stops low ones and ducks high ones, and
+throws go through a guard. Hits from behind, in the air or during the opponent's own attack hurt
+more. Each hit also costs balance. A fighter without balance falls, and gets up once it is back.
+With armor damage enabled, H, M and L wear off separately, and worn armor lets more damage through.
 
-A standing guard covers high and mid strikes. A crouch avoids highs and throws.
-A low guard stops lows and loses to mids. Jump kicks clear sweeps. A counter hit
-adds three damage. With armor damage enabled, H, M and L each start with 30 points.
-Breaking a plate darkens it and adds three damage to later hits at that height.
-Throws bypass armor.
-
-A fighter knocked over the edge can catch it once per round. Hold guard to climb
-before the opponent lands a low attack. A knockout, a ring out, or more health at
-time up wins a round. Hits score points based on damage and combo length. Winning a
-round adds a bonus based on the time left.
+A fighter who steps over the edge hangs on until the balance is back. One knocked over it in the
+air is out. A knockout, a ring out, or more health at time up wins a round. Hits score points based
+on damage and combo length. Winning a round adds a bonus based on the time left.
 
 ## What the alpha covers
 
@@ -120,22 +111,25 @@ arenas, 15 additional models, 216 pictures with palette variants, 65 sounds and 
 tracks. The pak retains the converter's supplementary models, pictures and audio, including
 resources the game does not display or play.
 
-The simulation runs at 60 Hz and interpolates the disc's 30 Hz motion. Each fighter has
-12 commands with poses chosen from the converted clips. Where the strike ends
-at full extension the renderer plays a matching recovery clip. The combat system uses its
-own timing, reach, damage, guard, throw, armor and recovery rules. The CPU, camera,
-menus, progression, HUD and audio cues are also specific to this pak. The original
-move tables, hit volumes and AI remain undecoded. Story endings, online matches and
-saves are not implemented.
-Some stage effects are missing, including palette cycling and the tile shuffle in arena 10.
+Fights run at the disc's 30 steps a second and are drawn at 60. For each fighter the builder reads
+the commands, the move table with its timing, damage, launch and cancels, the volumes that hit and
+get hit at every step, the paired motions of throws and the tables of `ZERO.EXE` that say how a
+hit is taken. The steps of a fight are rewritten from the program, not emulated, so small
+differences are possible.
+
+Specific to this pak are the CPU opponent (it enters the disc's commands, but how it chooses them
+is not the disc's), the camera, menus, progression, HUD, scoring and audio cues, the third of the
+body that armor damage counts for, and the look and speed of WILD3's shots. Story endings, online
+matches and saves are not implemented. Some stage effects are missing, including palette cycling
+and the tile shuffle in arena 10.
 
 ## Development
 
 - `src/` implements the shared `PakBuilder`, CLI and WASI module. The builder stages the
   converter's writes and adds the files in stable order under `assets/`. The converter
   index is `assets/manifest.json`. The engine reads `manifest.json` and `logic.wasm` at the root.
-- `game/src/moves.rs` assigns motion slots and attack timings. `player.rs` handles
-  movement, buffering and action transitions. `fight.rs` resolves contacts and rounds
+- `src/rules.rs` writes each fighter's rules to `assets/rules/`, and `game/src/rules.rs` reads them.
+  `player.rs` plays one fighter's moves. `fight.rs` resolves contacts, throws and rounds
   and keeps a rolling replay buffer. `cpu.rs` generates pad inputs.
 - `game/` also contains the menus and GLB renderer. Run `sh build_logic.sh`
   to rebuild just the embedded module.
