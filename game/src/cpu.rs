@@ -1,13 +1,14 @@
-//! Make decisions on a slower clock than the simulation. Directions and guards
-//! can be held, but attacks need an intervening release just like human inputs.
+//! The computer plays with the disc's own commands: it picks one the fighter can do now and enters it on the pad, so it
+//! has no move a player lacks. How it chooses is this game's; the disc's own opponent is not read.
 use crate::{
-    moves::{Attack, Level},
-    player::{Action, Player},
+    player::{Ledge, Ring},
+    rules::pad::*,
 };
-use kumite_sdk::button::*;
 
 #[derive(Default)]
 pub struct Cpu {
+    /// What is still to be entered, the last first.
+    plan: Vec<u16>,
     hold: u16,
     wait: u8,
     opening: u16,
@@ -15,155 +16,138 @@ pub struct Cpu {
 }
 
 impl Cpu {
-    pub fn input(&mut self, i: usize, players: [Player; 2], skill: u8, seed: &mut u32) -> u16 {
-        let (me, other) = (players[i], players[1 - i]);
-        let (forward, back) = if i == 0 { (RIGHT, LEFT) } else { (LEFT, RIGHT) };
-        let gap = me.pos.distance(other.pos);
+    fn keep(&mut self, held: u16, steps: u8) -> u16 {
+        (self.hold, self.wait) = (held, steps);
+        held
+    }
+    /// The pad for a step, forward being where the fighter looks.
+    pub fn input(&mut self, i: usize, ring: &Ring, skill: u8, seed: &mut u32) -> u16 {
+        let (me, other) = (&ring.players[i], &ring.players[1 - i]);
+        let (rules, theirs) = (ring.rules[i], ring.rules[1 - i]);
+        let (Some(own), Some(foe)) = (rules.get(me.id), theirs.get(other.id)) else { return 0 };
+        let gap = ring.gap();
+        *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        let roll = (*seed >> 16) % 100;
+        let skill = u32::from(skill.min(9));
         // Let the first arcade opponent test the distance before closing.
         // A player who takes the initiative can end the opening at any time.
         if !self.engaged {
-            let length = [280, 180, 130, 96, 70, 54, 43, 31, 23, 13][usize::from(skill.min(9))];
             self.opening += 1;
-            self.engaged = self.opening >= length
-                || gap < 2.23
-                || !matches!(other.action, Action::Idle | Action::Step(false) | Action::Crouch);
+            self.engaged = u32::from(self.opening) > 100 / (skill + 1) || gap < 560. || foe.attacks();
             if !self.engaged {
-                let phase = self.opening * 10 / length;
-                return match phase {
-                    2 | 3 if gap < 3.33 => back,
-                    5 if skill < 5 => SHOULDERS[0],
-                    7.. if gap > 2.38 => forward,
-                    _ => 0,
-                };
+                return if self.opening % 40 < 12 && gap < 900. { BACK } else { 0 };
             }
+        }
+        if me.felled(rules) || matches!(me.ledge, Some(Ledge::Hang)) {
+            self.plan.clear();
+            self.wait = 0;
+            // Shake free, faster with skill.
+            return if roll < 12 + skill * 7 { if self.toggle() { PUNCH } else { KICK } } else { self.hold };
+        }
+        if own.flags() & 0x10 != 0 {
+            self.plan.clear();
+            return self.keep(0, 0);
+        }
+        if let Some(held) = self.plan.pop() {
+            return held;
+        }
+        let ahead = if me.away { BACK } else { FORWARD };
+        let defense = 22 + skill * 7;
+        // A blow on its way: guard at its height, or step aside.
+        let strike = theirs.strike(other.id).filter(|s| foe.class() & 1 != 0 && other.frame <= s.start + 2);
+        if let Some(s) = strike.filter(|s| gap < s.reach + 260.)
+            && !own.attacks()
+            && self.wait <= 200
+        {
+            if roll < defense {
+                let low = s.levels[2] && !s.levels[1];
+                let held = if low { GUARD | DOWN } else { GUARD };
+                return self.keep(held, 201 + (s.start / 2).min(8) as u8);
+            }
+            self.wait = self.wait.max(1);
+        }
+        if self.wait > 200 {
+            self.wait = if self.wait == 201 { 0 } else { self.wait - 1 };
+            return self.hold;
+        }
+        if own.attacks() {
+            // Go on with a string, mostly one that touched.
+            let keen = if other.reaction.is_some() || foe.flags() & 0x18 != 0 { 20 + skill * 7 } else { 4 + skill * 2 };
+            return if me.queued.is_none() && roll < keen && self.choose(i, ring, gap, seed) {
+                self.plan.pop().unwrap_or(0)
+            } else {
+                self.keep(0, 0)
+            };
         }
         if self.wait > 0 {
             self.wait -= 1;
             return self.hold;
         }
+        let edge = me.pos.abs().max_element() > crate::player::EDGE - 2.;
+        if me.away {
+            return self.keep(BACK, 1);
+        }
+        if other.ledge.is_some() || other.felled(theirs) {
+            return if gap > 750. && !edge {
+                self.keep(ahead, 3)
+            } else if roll < 10 + skill * 2 && self.choose(i, ring, gap, seed) {
+                self.plan.pop().unwrap_or(0)
+            } else {
+                self.keep(if gap < 420. && !edge { BACK } else { 0 }, 5)
+            };
+        }
+        if gap > 900. {
+            if roll < 25 {
+                self.plan = vec![FORWARD, FORWARD, 0, FORWARD];
+                return 0;
+            }
+            return self.keep(FORWARD, 6);
+        }
+        let idle = 34 - skill * 3;
+        if roll < idle {
+            let away = roll < idle / 3 && !edge;
+            return self.keep(if away { BACK } else { 0 }, (12 - skill) as u8);
+        }
+        if self.choose(i, ring, gap, seed) {
+            return self.plan.pop().unwrap_or(0);
+        }
+        self.keep(if gap > 380. { ahead } else { 0 }, 3)
+    }
+    fn toggle(&mut self) -> bool {
+        self.hold = if self.hold == PUNCH { KICK } else { PUNCH };
+        self.hold == PUNCH
+    }
+    /// Plans an attack that reaches from here.
+    fn choose(&mut self, i: usize, ring: &Ring, gap: f32, seed: &mut u32) -> bool {
+        let me = &ring.players[i];
+        let rules = ring.rules[i];
+        let mut found = Vec::new();
+        for c in &rules.commands {
+            // A command does the first of its moves that is allowed.
+            let to = c.pairs.iter().find(|p| p[0] == me.id && ring.allows(i, p[1])).map(|p| p[1]);
+            let Some(m) = to.and_then(|to| rules.get(to)) else { continue };
+            let reach = match to.and_then(|to| rules.strike(to)) {
+                _ if m.shoots() => 4000.,
+                Some(s) => s.reach,
+                None => continue,
+            };
+            if m.attacks() && gap < reach + 240. {
+                // Mostly the plain ones: every step on the pad takes time.
+                let inputs = c.inputs();
+                let weight = 12 / inputs.len().clamp(2, 12);
+                found.extend(std::iter::repeat_n(c, weight.max(1)));
+            }
+        }
+        if found.is_empty() {
+            return false;
+        }
         *seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-        let r = (*seed >> 16) % 100;
-        let power = matches!(me.fighter, 1 | 6 | 8 | 9);
-        let defense = 24 + u32::from(skill) * 5;
-        self.wait = 10 - skill / 2 + (*seed % 5) as u8;
-        let pad = match me.action {
-            Action::Catch | Action::Hang => {
-                if me.frame > 7 && r < defense + 15 {
-                    4
-                } else {
-                    0
-                }
-            }
-            Action::Down | Action::Thrown => {
-                if me.frame >= 18 && r < defense {
-                    4
-                } else {
-                    0
-                }
-            }
-            Action::Attack(a) => {
-                self.wait = 3;
-                if me.confirmed && me.frame <= a.motion(me.fighter).startup + 9 && r < defense {
-                    if me.combo >= 2 || r < 13 {
-                        8
-                    } else if r < 31 {
-                        1
-                    } else {
-                        2
-                    }
-                } else {
-                    0
-                }
-            }
-            Action::Hit(_) | Action::Guarded(_) | Action::Rise | Action::Toss | Action::Climb => {
-                self.wait = 3;
-                if r < defense { 4 } else { 0 }
-            }
-            _ => {
-                if other.off_edge() {
-                    if gap > 1.75 {
-                        forward
-                    } else if other.action == Action::Hang && r < defense {
-                        DOWN | 2
-                    } else {
-                        0
-                    }
-                } else if matches!(other.action, Action::Down | Action::Thrown | Action::Rise) {
-                    if gap > 1.73 {
-                        forward
-                    } else if r < 36 {
-                        SHOULDERS[0]
-                    } else {
-                        0
-                    }
-                } else if let Action::Attack(a) = other.action
-                    && other.frame <= a.motion(other.fighter).startup
-                    && gap < 2.45
-                    && r < defense
-                {
-                    let m = a.motion(other.fighter);
-                    self.wait = (m.startup - other.frame + m.active).min(24) as u8;
-                    match m.level {
-                        Level::Grab => {
-                            if r < defense / 3 {
-                                5
-                            } else {
-                                back
-                            }
-                        }
-                        _ if r < 10 && m.width < 0.5 => SHOULDERS[0],
-                        Level::Low if r < defense * 3 / 4 => DOWN | 4,
-                        _ => 4,
-                    }
-                } else if skill < 6 && r < 29 - 4 * u32::from(skill) && gap > 1.6 {
-                    self.wait = 22 - skill * 2;
-                    if gap < 2.35 && me.pos.abs().max_element() < 10. { back } else { 0 }
-                } else if gap > 2.45 {
-                    forward
-                } else if gap > Attack::Kick.motion(me.fighter).reach {
-                    match r {
-                        0..=44 => forward,
-                        45..=65 => forward | 1,
-                        66..=82 => UP | 2,
-                        _ => forward | 8,
-                    }
-                } else if matches!(other.action, Action::Block(_) | Action::Guarded(_)) && r < defense + 10 {
-                    if gap < 1.39 {
-                        5
-                    } else if other.action == Action::Block(true) {
-                        forward | 2
-                    } else {
-                        DOWN | 2
-                    }
-                } else if matches!(other.action, Action::Attack(_))
-                    && !other.contact
-                    && other.frame >= 25
-                    && r < defense + 15
-                {
-                    forward | 1
-                } else if power && r < 14 {
-                    8
-                } else {
-                    match r {
-                        0..=8 => forward,
-                        9..=14 if me.pos.abs().max_element() < 10. => back,
-                        15..=20 => SHOULDERS[0],
-                        21..=26 => 4,
-                        27..=38 => 1,
-                        39..=47 => 2,
-                        48..=55 => DOWN | 2,
-                        56..=61 => DOWN | 1,
-                        62..=68 => back | 1,
-                        69..=75 => back | 2,
-                        76..=81 => forward | 2,
-                        82..=87 if gap < 1.36 => 5,
-                        88..=93 => forward | 8,
-                        _ => 8,
-                    }
-                }
-            }
-        };
-        self.hold = if pad & 11 != 0 { 0 } else { pad };
-        pad
+        let pick = found[(*seed >> 16) as usize % found.len()];
+        self.plan = pick.inputs();
+        self.plan.push(0);
+        self.plan.reverse();
+        // Released at once, so that the next press counts.
+        self.plan.insert(0, 0);
+        true
     }
 }

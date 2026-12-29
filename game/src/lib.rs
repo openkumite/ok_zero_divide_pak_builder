@@ -2,15 +2,15 @@
 mod cpu;
 mod fight;
 mod model;
-mod moves;
 mod player;
+mod rules;
 mod settings;
 mod ui;
 mod view;
 
 use anyhow::{Context, Result, ensure};
 use fight::{Event, Fight, Mode};
-use kumite_sdk::{self as sdk, Game, Input, Key, MusicFile, SoundFile, button};
+use kumite_sdk::{self as sdk, Game, Input, Key, MusicFile, SoundFile, TouchButton, TouchPlace, button};
 use serde::Deserialize;
 use std::f32::consts::FRAC_PI_2;
 
@@ -139,6 +139,14 @@ struct Divide {
 fn cycle(i: usize, by: isize, count: usize) -> usize {
     (i as isize + by).rem_euclid(count as isize) as usize
 }
+/// The on-screen face buttons, numbered as in the move list. `buttons` holds the engine's pad bits:
+/// cross, circle, square, triangle.
+fn touch_buttons() -> Vec<TouchButton> {
+    [(TouchPlace::Left, "1", 4), (TouchPlace::Top, "2", 8), (TouchPlace::Bottom, "3", 1), (TouchPlace::Right, "4", 2)]
+        .into_iter()
+        .map(|(place, label, buttons)| TouchButton { place, label: label.into(), buttons })
+        .collect()
+}
 fn play(id: u8, volume: f32) {
     let path = format!("assets/sounds/effect_{id:02}.flac");
     sdk::sound_file(SoundFile { path: &path, volume, speed: 1., voice: None, loop_at: None });
@@ -162,7 +170,12 @@ impl Divide {
         for i in 1..=COUNT {
             image(10 + i as u32, &format!("sysall_02_{i:02}"))?;
         }
-        sdk::touch_menu(true);
+        // Only the clean palette for the copyright line. The others are for the crests on the same page.
+        image(38, "systim_02_pal15")?;
+        // The menus take buttons, not fingers, so the on-screen pad stays up on every page. Its face buttons
+        // carry the numbers the move list and the hints use.
+        sdk::touch_menu(false);
+        sdk::touch_pad(touch_buttons());
         Ok(Self {
             data,
             view: Default::default(),
@@ -221,7 +234,6 @@ impl Divide {
             sdk::duck(false);
         }
         sdk::release_keys();
-        sdk::touch_menu(page != Page::Battle);
     }
     fn start(&mut self, mode: Mode) {
         if mode == Mode::Arcade {
@@ -233,7 +245,13 @@ impl Divide {
         if self.picks[0] == self.picks[1] {
             self.picks[1].costume ^= 1;
         }
-        let mut game = Fight::new(mode, self.picks.map(|p| p.id));
+        let mut game = match Fight::new(mode, self.picks.map(|p| p.id)) {
+            Ok(game) => game,
+            Err(e) => {
+                sdk::exit(&format!("Zero Divide: {e:#}"));
+                return;
+            }
+        };
         let base = if mode == Mode::Arcade { self.bout as isize } else { 4 };
         game.skill = (base + [-3, 0, 4][self.options.difficulty]).clamp(0, 9) as u8;
         game.goal = self.options.goal;

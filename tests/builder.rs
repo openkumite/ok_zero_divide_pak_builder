@@ -99,6 +99,14 @@ fn verify(file: &Path, music: bool) -> Result<()> {
     for track in rows("sounds").iter().chain(rows("music")) {
         check(&track["file"], b"fLaC")?;
     }
+    for fighter in rows("fighters").iter().step_by(2) {
+        let name = fighter["name"].as_str().unwrap().to_ascii_lowercase();
+        for file in [format!("assets/rules/{name}.bin"), format!("assets/rules/{name}_throws.bin")] {
+            // The version the game expects.
+            assert_eq!(pak.read_part(&file, 0, 2)?, [1, 0], "{file}");
+            expected.push(file);
+        }
+    }
     expected.sort();
     let mut names = pak.names()?;
     names.sort();

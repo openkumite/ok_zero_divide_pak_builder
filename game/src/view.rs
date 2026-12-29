@@ -1,9 +1,10 @@
 //! Only the displayed stage and two active costumes stay resident.
 use crate::{
     Catalog, Pick,
-    fight::{Action, Fight, Phase},
+    fight::{Fight, Phase},
     model::Model,
-    player::{RECOVER, TAKEOFF},
+    player::{Ledge, Player},
+    rules::UNIT,
     settings::Camera,
 };
 use anyhow::{Context, Result, ensure};
@@ -12,6 +13,18 @@ use kumite_sdk::scene::{self, Light, Scene, Shadow};
 
 fn xyz(p: Vec2, y: f32) -> Vec3 {
     Vec3::new(p.x, y, p.y)
+}
+
+/// How far a fighter is over the ring's edge, from 0 to 1.
+fn overhang(p: &Player, mix: f32) -> f32 {
+    let tick = f32::from(p.tick) - 1. + mix;
+    match p.ledge {
+        _ if p.out => (tick / 9.).clamp(0., 1.),
+        Some(Ledge::Grab) => (tick / 9.).clamp(0., 1.),
+        Some(Ledge::Hang) => 1.,
+        Some(Ledge::Climb(_)) => (1. - tick / 15.).clamp(0., 1.),
+        None => 0.,
+    }
 }
 
 #[derive(Default)]
@@ -60,73 +73,63 @@ impl View {
     pub fn battle(&mut self, data: &Catalog, picks: [Pick; 2], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         let shot = f.displayed();
         self.stage(data, arena, shot.ticks)?;
-        let axis = shot.axis();
+        let axis = shot.axis;
         let mut height = 0f32;
+        let mut at = [Vec2::ZERO; 2];
+        let mut lift = 0f32;
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
             height = height.max(m.standing_height);
-            let sample = |action: Action, frame: u16| -> Result<_> {
-                // The takeoff and landing clips have grounded feet. The
-                // middle pose follows the simulation's arc for the rest of the jump.
-                let landing = p.landing() - 1;
-                let recovery = if let Action::Attack(a) = action { a.recovery(p.fighter, frame) } else { None };
-                let slot = match (action, recovery) {
-                    (Action::Jump, _) if frame < TAKEOFF => 20,
-                    (Action::Jump, _) if frame >= landing => 22,
-                    (_, Some((slot, _))) => slot,
-                    _ => action.slot(p.fighter),
+            let place = |p: &Player, mix: f32| {
+                let (pos, height, turn) = p.placed(mix);
+                // The hands reach over the lip, the body hangs outside it.
+                let pos = if p.ledge.is_some() {
+                    pos - Vec2::new(turn.sin(), turn.cos()) * overhang(p, mix) * 0.3
+                } else {
+                    pos
                 };
-                let n = m
-                    .clips
+                Mat4::from_translation(xyz(pos, height)) * Mat4::from_rotation_y(turn)
+            };
+            if let Some((h, t)) = shot.hold.and_then(|h| Some((h, h.shown(shot.mix)?))) {
+                // Both play the throw around the thrower.
+                let throw = f.throws[h.by].get(h.throw).context("Missing throw")?;
+                let track = &throw.tracks[usize::from(i != h.by)];
+                let poses = [track.pose(t as u16), track.pose(t as u16 + 1)];
+                let mat = place(&shot.players[h.by], 1.);
+                m.throw(mat, poses, t.fract(), p.armor)?;
+                let root = poses[0].first().map_or(Vec3::ZERO, |b| Vec3::from([b[4], b[5], b[6]].map(f32::from)));
+                let spot = mat.transform_point3(root * UNIT);
+                at[i] = Vec2::new(spot.x, spot.z);
+                continue;
+            }
+            at[i] = p.placed(shot.mix).0;
+            lift = lift.max(p.placed(shot.mix).1);
+            let clip = |slot: u16| {
+                m.clips
                     .iter()
                     .position(|c| c.slot == slot)
-                    .with_context(|| format!("Missing motion {slot} in {}", m.file))?;
-                let len = m.clips[n].seconds;
-                let time = match (action, slot, recovery) {
-                    (Action::Jump, 20, _) => len * frame as f32 / f32::from(TAKEOFF - 1),
-                    (Action::Jump, 21, _) => (f32::from(frame - TAKEOFF) / 60.).min(len),
-                    (Action::Jump, 22, _) => len * (frame - landing) as f32 / f32::from(RECOVER),
-                    (_, _, Some((_, fraction))) => fraction * len,
-                    _ => action.time(p.fighter, frame, len),
-                };
-                Ok((n, time))
+                    .with_context(|| format!("Missing motion {slot} in {}", m.file))
             };
-            let (n, time) = sample(p.action, p.frame)?;
-            let previous = if p.frame < 4 && p.previous.0 != p.action {
-                let (old, t) = sample(p.previous.0, p.previous.1)?;
-                Some((old, t, (p.frame as f32 + 1.) / 5.))
-            } else {
-                None
+            let rules = &f.rules[i];
+            let slot = rules.get(p.id).and_then(|m| rules.clip(m)).context("Missing move")?.slot;
+            let n = clip(slot)?;
+            let (from, to) = (f32::from(p.since), f32::from(p.frame));
+            let time = ((from + (to - from) * shot.mix) / 30.).min(m.clips[n].seconds);
+            let mix = (f32::from(p.tick) - 1. + shot.mix).max(0.) / 3.;
+            let previous = match p.previous {
+                Some((slot, frame)) if mix < 1. => Some((clip(slot)?, f32::from(frame) / 30., mix)),
+                _ => None,
             };
-            // The converted skeleton faces +Z in its neutral pose.
-            let facing = p.facing(if i == 0 { axis } else { -axis });
-            // A hanging body sits outside the floor, its arms over the lip.
-            let overhang = match p.action {
-                Action::Catch => (p.frame as f32 / 12.).min(1.),
-                Action::Hang | Action::Fall => 1.,
-                Action::Climb => (1. - p.frame as f32 / 18.).max(0.),
-                _ => 0.,
-            };
-            let at = p.pos - facing * overhang * 0.32;
-            let mat = Mat4::from_translation(xyz(at, p.height())) * Mat4::from_rotation_y(facing.x.atan2(facing.y));
-            m.blend(mat, Some(n), time, previous, p.armor)?;
+            m.blend(place(p, shot.mix), Some(n), time, previous, p.armor)?;
         }
-        let at = shot.players.map(|p| p.pos);
         let mid = (at[0] + at[1]) * 0.5;
         let gap = at[0].distance(at[1]);
-        let edge = shot
-            .players
-            .iter()
-            .map(|p| match p.action {
-                Action::Catch => (p.frame as f32 / 18.).min(1.),
-                Action::Hang | Action::Fall => 1.,
-                Action::Climb => (1. - p.frame as f32 / 30.).max(0.),
-                _ => 0.,
-            })
-            .fold(0f32, f32::max);
+        let over = shot.players.map(|p| overhang(&p, shot.mix));
+        let edge = over[0].max(over[1]);
+        // Seen from outside the ring, a fighter below its edge is not behind the floor.
+        let side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
         let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
         let end = if let Phase::Result(n) = f.phase { (n as f32 / 95.).min(1.) } else { 0. };
-        let lift = shot.players.iter().map(|p| p.height()).fold(0f32, f32::max);
         // Keep the horizon low and widen the shot smoothly for aerial play.
         let rise = lift.max(0.);
         let distance =
@@ -141,7 +144,7 @@ impl View {
             Camera::Switch => (if f.round.is_multiple_of(2) { 0.41 * fade } else { -0.41 * fade }, 1.),
         };
         let distance = distance * zoom;
-        let angle = f.progress().map_or(0.92 * intro + turn - 0.24 * end, |t| 0.53 - 0.83 * t);
+        let angle = side + f.progress().map_or(0.92 * intro + turn - 0.24 * end, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
         let center = height * 0.56 + rise * 0.54 - edge * 0.8;
         let eye = xyz(mid + orbit * distance, center - 0.24 + intro * 5.2 + edge * 0.6);
@@ -150,7 +153,7 @@ impl View {
             let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
             let pulse = (1. - hit.age as f32 / 10.).max(0.);
             let color = glow * pulse * pulse * 1.8;
-            scene.flash = Some((color.into(), hit.position().into()));
+            scene.flash = Some((color.into(), hit.point.into()));
             scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
         }
         scene::show(Some(scene.clone()));

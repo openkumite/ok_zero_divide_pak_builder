@@ -1,4 +1,6 @@
 //! The native CLI and OpenKumite's WASI builder share one conversion.
+mod rules;
+
 use anyhow::{Result, ensure};
 use ok_converter_common::io::DiscFile;
 use ok_pak_common::builder::{Game, Input, InputKind, Job, NOTE, Out, Pak, PakBuilder, Part, Sources};
@@ -21,7 +23,7 @@ pub const GAME: Game = Game {
         required: true,
         kind: InputKind::Image,
         types: &[],
-        bytes: 783_000_000,
+        bytes: 814_000_000,
         optional: &[Part { id: MUSIC, name: "XA music", bytes: 680_000_000 }],
     }],
 };
@@ -62,6 +64,8 @@ impl PakBuilder for ZeroDivide {
                 );
             }
         }
+        (job.log)("[zd] Reading the fighting rules");
+        rules::write(data, &files)?;
         (job.log)("[zd] Writing the OpenKumite pak");
         let pak = Pak::new(&GAME, LOGIC, job, out)?;
         pak.take(&files)?;
