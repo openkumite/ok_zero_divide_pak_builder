@@ -4,7 +4,7 @@
 use super::*;
 use crate::{
     COUNT, NAMES,
-    model::Bones,
+    model::{Bones, open},
     player::{GRAVITY, IDLE},
 };
 use anyhow::Context;
@@ -15,6 +15,8 @@ use ok_pak_common::{
     versus::{Attack, Contact as Met, Grab, Impulse, Level, Phase as Stage, Sweep, View},
 };
 
+/// What the bar of a fighter is full of.
+pub const LIFE: i32 = FULL;
 /// How long hands that caught somebody wait for them, in ticks.
 const PATIENCE: u8 = 24;
 /// How well the computer plays, of nine.
@@ -126,7 +128,7 @@ impl Guest {
         ensure!(id < COUNT && costume < 2, "No such fighter");
         let bones = |id, costume| {
             let file = Self::file(id, costume);
-            Bones::read(&gltf::Gltf::from_slice(&read(&file)?)?, true).context(file)
+            Bones::read(&open(&read(&file)?)?, true).context(file)
         };
         let bones = [bones(id, costume)?, bones(0, 0)?];
         let rules = [id, 0].map(|id| Ok::<_, anyhow::Error>(Arc::new(Rules::parse(&read(&Rules::file(id))?)?)));
@@ -169,6 +171,9 @@ impl Guest {
         format!("fighters/{}_{}.glb", NAMES[id].to_ascii_lowercase(), costume + 1)
     }
 
+    pub fn bones(&self) -> &Bones {
+        &self.data.bones[0]
+    }
     pub fn rig(&self) -> Rig {
         self.data.rigs[0].clone()
     }
@@ -442,7 +447,8 @@ impl Guest {
             return vec![];
         }
         let at = |y: f32| self.position() + Vec3::Y * y;
-        [0.4, 0.8, 1.2].iter().map(|&y| Sweep { from: at(y), to: at(y), radius: 0.4 }).collect()
+        let radius = if self.beast() { 0.75 } else { 0.4 };
+        [0.4, 0.8, 1.2].iter().map(|&y| Sweep { from: at(y), to: at(y), radius }).collect()
     }
 
     /// What strikes now, and where.
@@ -746,6 +752,10 @@ impl Guest {
         }
         self.hear();
         self.settle(None);
+        // (the throw's own places are those it began at)
+        if let (Some(i), Some(hips)) = (self.fight.impact.as_mut().filter(|i| i.age == 0), self.shown[1].first()) {
+            i.point = hips.w_axis.truncate() - Vec3::Y * self.floor;
+        }
         self.fight.holds[0].is_none() && LYING.contains(&self.fight.players[1].id)
     }
     pub fn victim(&self) -> View {

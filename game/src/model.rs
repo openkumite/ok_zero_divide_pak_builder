@@ -140,7 +140,7 @@ impl Bones {
         (self.rest.clone(), vec![vec![]; self.rest.len()])
     }
     /// Where a motion has them at a time; then the same of one it comes from, and how much of the new one is seen.
-    fn blend(&self, motion: Option<usize>, time: f32, previous: Option<(usize, f32, f32)>) -> Result<Pose> {
+    pub fn blend(&self, motion: Option<usize>, time: f32, previous: Option<(usize, f32, f32)>) -> Result<Pose> {
         let (mut local, mut weights) = self.still();
         if let Some(i) = motion {
             self.clips.get(i).context("Unknown motion")?.sample(time, &mut local, &mut weights);
@@ -227,10 +227,94 @@ fn grid(points: &mut Vec<Vertex>, indices: &mut Vec<u32>) -> Result<()> {
     Ok(())
 }
 
+/// Triangles of one picture on one node.
+pub struct Piece {
+    pub node: usize,
+    pub picture: Option<usize>,
+    /// Seen through.
+    pub clear: bool,
+    pub points: Vec<Vertex>,
+    pub indices: Vec<u32>,
+    /// Of each vertex the joint of the skin, if there is one.
+    pub joints: Vec<usize>,
+    pub morphs: Vec<Vec<Vec3>>,
+}
+
+pub fn open(data: &[u8]) -> Result<gltf::Gltf> {
+    Ok(gltf::Gltf::from_slice(data)?)
+}
+pub fn pictures(glb: &gltf::Gltf) -> Result<Vec<image::RgbaImage>> {
+    let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
+    let read = |im: gltf::Image| {
+        let gltf::image::Source::View { view, .. } = im.source() else { bail!("External image") };
+        crate::png(blob.get(view.offset()..).and_then(|b| b.get(..view.length())).context("Texture range")?)
+    };
+    glb.images().map(read).collect()
+}
+
+pub fn pieces(glb: &gltf::Gltf, actor: bool) -> Result<Vec<Piece>> {
+    let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
+    let buffer = |b: gltf::Buffer| (b.index() == 0).then_some(blob);
+    let bones = glb.skins().next().map_or(0, |s| s.joints().len());
+    let mut all = vec![];
+    for node in glb.nodes() {
+        let Some(mesh) = node.mesh() else { continue };
+        for prim in mesh.primitives() {
+            let read = prim.reader(buffer);
+            let mat = prim.material();
+            let pbr = mat.pbr_metallic_roughness();
+            let picture = pbr.base_color_texture().map(|v| v.texture().source().index());
+            let factor = pbr.base_color_factor();
+            let mut colors = read.read_colors(0).map(|c| c.into_rgba_f32());
+            let mut normals = read.read_normals();
+            let mut uv = read.read_tex_coords(0).map(|u| u.into_f32());
+            let mut points = vec![];
+            for pos in read.read_positions().context("Missing positions")? {
+                let normal = normals.as_mut().and_then(Iterator::next).unwrap_or([0., 1., 0.]);
+                let mut color = colors.as_mut().and_then(Iterator::next).unwrap_or([1.; 4]);
+                for (c, scale) in color.iter_mut().zip(factor) {
+                    *c *= scale;
+                }
+                for c in &mut color[..3] {
+                    *c = c.powf(1. / 2.2);
+                }
+                let uv = uv.as_mut().and_then(Iterator::next).unwrap_or_default();
+                points.push(Vertex {
+                    pos,
+                    uv,
+                    color,
+                    normal: [normal[0], normal[1], normal[2], 0.],
+                    material: if actor { [0.16, 22., 0., 1.] } else { [0.; 4] },
+                });
+            }
+            let mut indices: Vec<_> = read.read_indices().context("Missing indices")?.into_u32().collect();
+            match prim.mode() {
+                Mode::Lines if !actor => grid(&mut points, &mut indices)?,
+                Mode::Triangles => {}
+                _ => bail!("Unexpected primitive"),
+            }
+            let mut joints = vec![];
+            if bones > 0 {
+                let read = read.read_joints(0).context("Missing joint indices")?;
+                joints = read.into_u16().map(|x| usize::from(x[0])).collect();
+                ensure!(joints.len() == points.len() && joints.iter().all(|&i| i < bones), "Invalid skin");
+            }
+            let mut morphs = vec![];
+            for (p, _, _) in read.read_morph_targets() {
+                let deltas: Vec<_> = p.context("Missing morph deltas")?.map(Vec3::from).collect();
+                ensure!(deltas.len() == points.len(), "Morph count");
+                morphs.push(deltas);
+            }
+            let clear = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
+            all.push(Piece { node: node.index(), picture, clear, points, indices, joints, morphs });
+        }
+    }
+    Ok(all)
+}
+
 impl Model {
     pub fn load(file: &str, slot: u32) -> Result<Self> {
-        let glb = gltf::Gltf::from_slice(&crate::read(file)?).with_context(|| file.to_string())?;
-        let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
+        let glb = open(&crate::read(file)?).with_context(|| file.to_string())?;
         let actor = slot != 0;
         let skinned = glb.skins().next().is_some();
         ensure!(actor || !skinned, "Unexpected skin on arena");
@@ -247,76 +331,18 @@ impl Model {
         ensure!(glb.images().len() < 127 && glb.nodes().len() <= 128, "Oversize model");
         ensure!(scene::material(base, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
         model.materials.push(base);
-        for im in glb.images() {
-            let gltf::image::Source::View { view, .. } = im.source() else { bail!("External image") };
-            let bytes = blob.get(view.offset()..).and_then(|b| b.get(..view.length())).context("Texture range")?;
-            let png = crate::png(bytes)?;
-            let id = base + 1 + im.index() as u32;
+        for (i, png) in pictures(&glb)?.into_iter().enumerate() {
+            let id = base + 1 + i as u32;
             ensure!(scene::material(id, [png.width(), png.height()], Filter::Sharp, &png), "Texture rejected");
             model.materials.push(id);
         }
-        let buffer = |b: gltf::Buffer| (b.index() == 0).then_some(blob);
-        for node in glb.nodes() {
-            let Some(mesh) = node.mesh() else { continue };
-            for prim in mesh.primitives() {
-                let read = prim.reader(buffer);
-                let mat = prim.material();
-                let pbr = mat.pbr_metallic_roughness();
-                let tex = pbr.base_color_texture().map_or(0, |v| 1 + v.texture().source().index());
-                let factor = pbr.base_color_factor();
-                let mut colors = read.read_colors(0).map(|c| c.into_rgba_f32());
-                let mut normals = read.read_normals();
-                let mut uv = read.read_tex_coords(0).map(|u| u.into_f32());
-                let mut points = vec![];
-                for pos in read.read_positions().context("Missing positions")? {
-                    let normal = normals.as_mut().and_then(Iterator::next).unwrap_or([0., 1., 0.]);
-                    let mut color = colors.as_mut().and_then(Iterator::next).unwrap_or([1.; 4]);
-                    for (c, scale) in color.iter_mut().zip(factor) {
-                        *c *= scale;
-                    }
-                    for c in &mut color[..3] {
-                        *c = c.powf(1. / 2.2);
-                    }
-                    let uv = uv.as_mut().and_then(Iterator::next).unwrap_or_default();
-                    points.push(Vertex {
-                        pos,
-                        uv,
-                        color,
-                        normal: [normal[0], normal[1], normal[2], 0.],
-                        material: if actor { [0.16, 22., 0., 1.] } else { [0.; 4] },
-                    });
-                }
-                let mut indices: Vec<_> = read.read_indices().context("Missing indices")?.into_u32().collect();
-                match prim.mode() {
-                    Mode::Lines if !actor => grid(&mut points, &mut indices)?,
-                    Mode::Triangles => {}
-                    _ => bail!("Unexpected primitive"),
-                }
-                let mut joints = vec![];
-                if skinned {
-                    joints = read
-                        .read_joints(0)
-                        .context("Missing joint indices")?
-                        .into_u16()
-                        .map(|x| usize::from(x[0]))
-                        .collect();
-                    ensure!(
-                        joints.len() == points.len() && joints.iter().all(|&i| i < model.bones.skin.len()),
-                        "Invalid skin"
-                    );
-                }
-                let mut morphs = vec![];
-                for (p, _, _) in read.read_morph_targets() {
-                    let deltas: Vec<_> = p.context("Missing morph deltas")?.map(Vec3::from).collect();
-                    ensure!(deltas.len() == points.len(), "Morph count");
-                    morphs.push(deltas);
-                }
-                ensure!(model.parts.len() < 128, "Too many primitives");
-                let id = base + model.parts.len() as u32;
-                let surface = if actor { Surface::Actor } else { Surface::Scenery };
-                ensure!(scene::mesh(id, model.materials[tex], surface, true, &points, &indices), "Mesh rejected");
-                model.parts.push(Part { mesh: id, node: node.index(), posed: points.clone(), points, joints, morphs });
-            }
+        for Piece { node, picture, points, indices, joints, morphs, .. } in pieces(&glb, actor)? {
+            ensure!(model.parts.len() < 128, "Too many primitives");
+            let id = base + model.parts.len() as u32;
+            let surface = if actor { Surface::Actor } else { Surface::Scenery };
+            let material = model.materials[picture.map_or(0, |n| n + 1)];
+            ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
+            model.parts.push(Part { mesh: id, node, posed: points.clone(), points, joints, morphs });
         }
         ensure!(!model.parts.is_empty(), "Empty model");
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
