@@ -5,7 +5,7 @@ use crate::{
     rules::pad::*,
 };
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Cpu {
     /// What is still to be entered, the last first.
     plan: Vec<u16>,

@@ -6,7 +6,7 @@ use gltf::{animation::util::ReadOutputs, mesh::Mode};
 use kumite_sdk::scene::{self, Filter, Surface, Vertex};
 
 #[derive(Clone, Copy)]
-struct Local {
+pub struct Local {
     t: Vec3,
     r: Quat,
 }
@@ -90,15 +90,111 @@ struct Part {
     posed: Vec<Vertex>,
 }
 
+/// The bones of a model and its motions.
+pub struct Bones {
+    pub clips: Vec<Clip>,
+    pub parents: Vec<Option<usize>>,
+    rest: Vec<Local>,
+    order: Vec<(usize, Option<usize>)>,
+    /// Of each joint of the skin its node and what takes a vertex to it.
+    pub skin: Vec<(usize, Mat4)>,
+}
+
+/// Each node before its parent moves it, and how much of each morph is seen.
+type Pose = (Vec<Local>, Vec<Vec<f32>>);
+
+impl Bones {
+    pub fn read(glb: &gltf::Gltf, actor: bool) -> Result<Self> {
+        let blob = glb.blob.as_deref().context("Missing GLB buffer")?;
+        let mut skin = vec![];
+        if let Some(s) = glb.skins().next() {
+            let read = s.reader(|b| (b.index() == 0).then_some(blob));
+            let matrices = read.read_inverse_bind_matrices().context("Missing bind matrices")?;
+            skin = s.joints().zip(matrices).map(|(n, m)| (n.index(), Mat4::from_cols_array_2d(&m))).collect();
+        }
+        let mut parents = vec![None; glb.nodes().len()];
+        let mut rest = vec![];
+        for node in glb.nodes() {
+            let (t, r, _) = node.transform().decomposed();
+            rest.push(Local { t: t.into(), r: Quat::from_array(r) });
+            for child in node.children() {
+                parents[child.index()] = Some(node.index());
+            }
+        }
+        let mut order = vec![];
+        let mut done = vec![false; parents.len()];
+        while order.len() < parents.len() {
+            let before = order.len();
+            for (i, &parent) in parents.iter().enumerate() {
+                if !done[i] && parent.is_none_or(|p| done[p]) {
+                    order.push((i, parent));
+                    done[i] = true;
+                }
+            }
+            ensure!(order.len() > before, "Cycle in skeleton");
+        }
+        let clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
+        Ok(Self { clips, parents, rest, order, skin })
+    }
+    pub fn still(&self) -> Pose {
+        (self.rest.clone(), vec![vec![]; self.rest.len()])
+    }
+    /// Where a motion has them at a time; then the same of one it comes from, and how much of the new one is seen.
+    fn blend(&self, motion: Option<usize>, time: f32, previous: Option<(usize, f32, f32)>) -> Result<Pose> {
+        let (mut local, mut weights) = self.still();
+        if let Some(i) = motion {
+            self.clips.get(i).context("Unknown motion")?.sample(time, &mut local, &mut weights);
+        }
+        // Blend in local bone space so elbows and knees keep their length.
+        // Only fighters transition between clips. Stage morphs use pose().
+        if let Some((index, old_time, mix)) = previous {
+            let mut from = self.rest.clone();
+            self.clips.get(index).context("Unknown motion")?.sample(old_time, &mut from, &mut weights);
+            for (a, b) in local.iter_mut().zip(from) {
+                a.r = b.r.slerp(a.r, mix);
+                a.t = b.t.lerp(a.t, mix);
+            }
+        }
+        Ok((local, weights))
+    }
+    /// The same by the motions' numbers.
+    pub fn play(&self, slot: u16, time: f32, previous: Option<crate::player::Before>) -> Result<Pose> {
+        let find = |slot: u16| {
+            self.clips.iter().position(|c| c.slot == slot).with_context(|| format!("Missing motion {slot}"))
+        };
+        let previous =
+            previous.map(|(slot, time, mix)| Ok::<_, anyhow::Error>((find(slot)?, time, mix))).transpose()?;
+        self.blend(Some(find(slot)?), time, previous)
+    }
+    /// A pose of a paired motion, `mix` of the way from one step to the next: a rotation and a place for each bone.
+    pub fn throw(&self, poses: [&[[i16; 7]]; 2], mix: f32) -> Pose {
+        let (mut local, weights) = self.still();
+        let read = |[x, y, z, w, a, b, c]: [i16; 7]| {
+            let turn = Quat::from_array([x, y, z, w].map(f32::from)).normalize();
+            (turn, Vec3::from([a, b, c].map(f32::from)) * crate::rules::UNIT)
+        };
+        for ((&(node, _), &from), &to) in self.skin.iter().zip(poses[0]).zip(poses[1]) {
+            let (a, b) = (read(from), read(to));
+            local[node] = Local { r: a.0.slerp(b.0, mix), t: a.1.lerp(b.1, mix) };
+        }
+        (local, weights)
+    }
+    pub fn world(&self, placement: Mat4, local: &[Local]) -> Vec<Mat4> {
+        let mut world = vec![Mat4::IDENTITY; local.len()];
+        for &(i, parent) in &self.order {
+            let n = local[i];
+            world[i] = parent.map_or(placement, |p| world[p]) * Mat4::from_rotation_translation(n.r, n.t);
+        }
+        world
+    }
+}
+
 pub struct Model {
     pub file: String,
-    pub clips: Vec<Clip>,
+    pub bones: Bones,
     pub standing_height: f32,
     portrait: bool,
     zones: Vec<usize>,
-    rest: Vec<Local>,
-    order: Vec<(usize, Option<usize>)>,
-    skin: Vec<(usize, Mat4)>,
     materials: Vec<u32>,
     parts: Vec<Part>,
 }
@@ -140,13 +236,10 @@ impl Model {
         ensure!(actor || !skinned, "Unexpected skin on arena");
         let mut model = Self {
             file: file.to_owned(),
-            clips: vec![],
+            bones: Bones::read(&glb, actor)?,
             standing_height: 0.,
             portrait: actor && !skinned,
             zones: vec![],
-            rest: vec![],
-            order: vec![],
-            skin: vec![],
             materials: vec![],
             parts: vec![],
         };
@@ -163,18 +256,7 @@ impl Model {
             model.materials.push(id);
         }
         let buffer = |b: gltf::Buffer| (b.index() == 0).then_some(blob);
-        if skinned {
-            let skin = glb.skins().next().context("Missing skin")?;
-            let matrices = skin.reader(buffer).read_inverse_bind_matrices().context("Missing bind matrices")?;
-            model.skin = skin.joints().zip(matrices).map(|(n, m)| (n.index(), Mat4::from_cols_array_2d(&m))).collect();
-        }
-        let mut parents = vec![None; glb.nodes().len()];
         for node in glb.nodes() {
-            let (t, r, _) = node.transform().decomposed();
-            model.rest.push(Local { t: t.into(), r: Quat::from_array(r) });
-            for child in node.children() {
-                parents[child.index()] = Some(node.index());
-            }
             let Some(mesh) = node.mesh() else { continue };
             for prim in mesh.primitives() {
                 let read = prim.reader(buffer);
@@ -219,7 +301,7 @@ impl Model {
                         .map(|x| usize::from(x[0]))
                         .collect();
                     ensure!(
-                        joints.len() == points.len() && joints.iter().all(|&i| i < model.skin.len()),
+                        joints.len() == points.len() && joints.iter().all(|&i| i < model.bones.skin.len()),
                         "Invalid skin"
                     );
                 }
@@ -237,27 +319,15 @@ impl Model {
             }
         }
         ensure!(!model.parts.is_empty(), "Empty model");
-        let mut done = vec![false; parents.len()];
-        while model.order.len() < parents.len() {
-            let before = model.order.len();
-            for (i, &parent) in parents.iter().enumerate() {
-                if !done[i] && parent.is_none_or(|p| done[p]) {
-                    model.order.push((i, parent));
-                    done[i] = true;
-                }
-            }
-            ensure!(model.order.len() > before, "Cycle in skeleton");
-        }
-        model.clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
-        model.zones.resize(model.skin.len(), 0);
+        model.zones.resize(model.bones.skin.len(), 0);
         model.pose(Mat4::IDENTITY, skinned.then_some(0), 0.)?;
         if skinned {
             let top = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(0., f32::max);
             model.standing_height = top.max(2.2);
             // Partition rigid joints in neutral stance. Damage stays on that
             // joint as it moves, even on the non-humanoid rigs.
-            let mut heights = vec![(0f32, 0u32); model.skin.len()];
+            let mut heights = vec![(0f32, 0u32); model.bones.skin.len()];
             for part in &model.parts {
                 for (&joint, v) in part.joints.iter().zip(&part.posed) {
                     heights[joint].0 += v.pos[1];
@@ -286,55 +356,28 @@ impl Model {
     }
 
     pub fn pose(&mut self, placement: Mat4, motion: Option<usize>, time: f32) -> Result<()> {
-        self.blend(placement, motion, time, None, [crate::player::ARMOR; 3])
+        let pose = self.bones.blend(motion, time, None)?;
+        self.put(placement, pose, [crate::player::ARMOR; 3])
     }
-
-    pub fn blend(
+    /// A fighter's motion and the one before it, by their numbers.
+    pub fn play(
         &mut self,
         placement: Mat4,
-        motion: Option<usize>,
+        slot: u16,
         time: f32,
-        previous: Option<(usize, f32, f32)>,
+        previous: Option<crate::player::Before>,
         armor: [u8; 3],
     ) -> Result<()> {
-        let mut local = self.rest.clone();
-        let mut weights = vec![vec![]; local.len()];
-        if let Some(i) = motion {
-            self.clips.get(i).context("Unknown motion")?.sample(time, &mut local, &mut weights);
-        }
-        // Blend in local bone space so elbows and knees keep their length.
-        // Only fighters transition between clips. Stage morphs use pose().
-        if let Some((index, old_time, mix)) = previous {
-            let mut from = self.rest.clone();
-            self.clips[index].sample(old_time, &mut from, &mut weights);
-            for (a, b) in local.iter_mut().zip(from) {
-                a.r = b.r.slerp(a.r, mix);
-                a.t = b.t.lerp(a.t, mix);
-            }
-        }
-        self.put(placement, &local, &weights, armor)
+        let pose = self.bones.play(slot, time, previous).with_context(|| self.file.clone())?;
+        self.put(placement, pose, armor)
     }
-    /// A pose of a paired motion, `mix` of the way from one step to the next: a rotation and a place for each bone.
     pub fn throw(&mut self, placement: Mat4, poses: [&[[i16; 7]]; 2], mix: f32, armor: [u8; 3]) -> Result<()> {
-        let mut local = self.rest.clone();
-        let read = |[x, y, z, w, a, b, c]: [i16; 7]| {
-            let turn = Quat::from_array([x, y, z, w].map(f32::from)).normalize();
-            (turn, Vec3::from([a, b, c].map(f32::from)) * crate::rules::UNIT)
-        };
-        for ((&(node, _), &from), &to) in self.skin.iter().zip(poses[0]).zip(poses[1]) {
-            let (a, b) = (read(from), read(to));
-            local[node] = Local { r: a.0.slerp(b.0, mix), t: a.1.lerp(b.1, mix) };
-        }
-        let weights = vec![vec![]; local.len()];
-        self.put(placement, &local, &weights, armor)
+        let pose = self.bones.throw(poses, mix);
+        self.put(placement, pose, armor)
     }
-    fn put(&mut self, placement: Mat4, local: &[Local], weights: &[Vec<f32>], armor: [u8; 3]) -> Result<()> {
-        let mut world = vec![Mat4::IDENTITY; local.len()];
-        for &(i, parent) in &self.order {
-            let n = local[i];
-            world[i] = parent.map_or(placement, |p| world[p]) * Mat4::from_rotation_translation(n.r, n.t);
-        }
-        let skin: Vec<_> = self.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
+    fn put(&mut self, placement: Mat4, (local, weights): Pose, armor: [u8; 3]) -> Result<()> {
+        let world = self.bones.world(placement, &local);
+        let skin: Vec<_> = self.bones.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
         for p in &mut self.parts {
             for (i, (v, out)) in p.points.iter().zip(&mut p.posed).enumerate() {
                 let transform = if skin.is_empty() {

@@ -1,10 +1,11 @@
 //! An OpenKumite game using the player's converted Zero Divide disc.
+#![cfg_attr(not(feature = "game"), allow(dead_code))]
 mod cpu;
-mod fight;
-mod model;
+pub mod fight;
+pub mod model;
 mod party;
 mod player;
-mod rules;
+pub mod rules;
 mod settings;
 mod ui;
 mod view;
@@ -15,9 +16,10 @@ use kumite_sdk::{self as sdk, Game, Input, Key, MusicFile, SoundFile, TouchButto
 use serde::Deserialize;
 use std::f32::consts::FRAC_PI_2;
 
-const NAMES: [&str; 11] = ["ZERO", "TAU", "WILD3", "IO", "EOS", "CYGNUS", "DRACO", "NEREID", "ZULU", "XTAL", "NECO"];
-const COUNT: usize = NAMES.len();
-const STAGES: usize = 10;
+pub const NAMES: [&str; 11] =
+    ["ZERO", "TAU", "WILD3", "IO", "EOS", "CYGNUS", "DRACO", "NEREID", "ZULU", "XTAL", "NECO"];
+pub const COUNT: usize = NAMES.len();
+pub const STAGES: usize = 10;
 const MENU: [&str; 5] = ["ARCADE", "VS CPU", "VS PLAYER", "PRACTICE", "MOTION GALLERY"];
 const FRONT: [&str; 4] = ["1 PLAYER", "VS PLAY", "MULTIPLAYER", "OPTION"];
 const STANDARD: usize = 8;
@@ -389,6 +391,7 @@ impl Divide {
         let mut mapped = input.clone();
         mapped.pads = mapped.pads.map(|p| self.options.buttons(p));
         let event = g.tick(&mapped);
+        g.heard.iter().for_each(|&n| play(n, 0.4));
         if paused != g.paused {
             self.pause_choice = 0;
             sdk::duck(g.paused);
@@ -397,11 +400,10 @@ impl Divide {
         match event {
             Event::None => {}
             Event::Round => play(15, 0.5),
-            Event::Guard => play(21, 0.6),
-            Event::Hit => {
+            Event::Guard | Event::Hit => {
                 let heavy = g.impact.is_some_and(|hit| hit.heavy);
-                let sound = if heavy { 26 + (g.ticks % 2) as u8 } else { 22 + (g.ticks % 4) as u8 };
-                play(sound, if heavy { 0.94 } else { 0.79 });
+                let (sound, volume) = fight::struck(event == Event::Guard, heavy, g.ticks);
+                play(sound, volume);
             }
             Event::Finish(_) => play(3, 0.8),
             Event::Leave if g.mode == Mode::Party => {
@@ -713,6 +715,7 @@ impl Game for App {
         }
     }
 }
+#[cfg(feature = "game")]
 sdk::game!(App);
 
 #[cfg(test)]

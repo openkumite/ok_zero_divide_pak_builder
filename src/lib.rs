@@ -2,8 +2,8 @@
 mod rules;
 
 use anyhow::{Result, ensure};
-use ok_converter_common::io::DiscFile;
-use ok_pak_common::builder::{Game, Input, InputKind, Job, NOTE, Out, Pak, PakBuilder, Part, Sources};
+use ok_converter_common::{disc::Disc, io::DiscFile};
+use ok_pak_common::builder::{Game, Input, InputKind, Job, NOTE, Out, Pak, PakBuilder, Part, Sources, Vfs};
 use ok_zero_divide_converter::{arena, fighter, pack};
 
 const LOGIC: &[u8] = include_bytes!("../logic/zd.wasm");
@@ -41,34 +41,39 @@ impl PakBuilder for ZeroDivide {
         ensure!(game == GAME.id, "no game {game}");
         job.go()?;
         let disc = job.disc(from, game)?;
-        let data = disc.data()?;
         let music = !from.get(game).is_some_and(|s| s.skip.iter().any(|p| p == MUSIC));
-        if music && !data.whole_sectors() {
-            (job.log)(&format!("{NOTE}This image has no XA sectors. Building without music."));
-        }
-        let parts: Vec<_> = pack::PARTS.into_iter().filter(|&p| p != MUSIC || music && data.whole_sectors()).collect();
         // The converter clears its destination and writes concurrently. Give it its own
         // work folder, then let Pak::take add the assets/ prefix in deterministic order.
         let files = job.folder(game);
-        let index = pack::convert(&job.ctx(&files), data, &parts)?;
-        ensure!(index["source"] == "SLUS-00183" && index["format"] == 1, "Unsupported converter format");
-        ensure!(index["arenas"].as_array().is_some_and(|a| a.len() == arena::COUNT), "Incomplete arenas");
-        for (i, name) in fighter::NAMES.iter().enumerate() {
-            for suit in 0..2 {
-                let f = &index["fighters"][2 * i + suit];
-                ensure!(
-                    f["name"] == *name
-                        && f["costume"] == suit + 1
-                        && f["models"][0]["clips"].as_u64().is_some_and(|n| n > 0),
-                    "Incomplete fighter {name}"
-                );
-            }
-        }
-        (job.log)("[zd] Reading the fighting rules");
-        rules::write(data, &files)?;
+        convert(&disc, job, &files, music)?;
         (job.log)("[zd] Writing the OpenKumite pak");
         let pak = Pak::new(&GAME, LOGIC, job, out)?;
         pak.take(&files)?;
         pak.finish()
     }
+}
+
+/// The disc's files and rules, into an empty folder: its pak's `assets/`, or a part of another pak.
+pub fn convert(disc: &Disc, job: &Job, files: &dyn Vfs, music: bool) -> Result<()> {
+    let data = disc.data()?;
+    if music && !data.whole_sectors() {
+        (job.log)(&format!("{NOTE}This image has no XA sectors. Building without music."));
+    }
+    let parts: Vec<_> = pack::PARTS.into_iter().filter(|&p| p != MUSIC || music && data.whole_sectors()).collect();
+    let index = pack::convert(&job.ctx(files), data, &parts)?;
+    ensure!(index["source"] == "SLUS-00183" && index["format"] == 1, "Unsupported converter format");
+    ensure!(index["arenas"].as_array().is_some_and(|a| a.len() == arena::COUNT), "Incomplete arenas");
+    for (i, name) in fighter::NAMES.iter().enumerate() {
+        for suit in 0..2 {
+            let f = &index["fighters"][2 * i + suit];
+            ensure!(
+                f["name"] == *name
+                    && f["costume"] == suit + 1
+                    && f["models"][0]["clips"].as_u64().is_some_and(|n| n > 0),
+                "Incomplete fighter {name}"
+            );
+        }
+    }
+    (job.log)("[zd] Reading the fighting rules");
+    rules::write(data, files)
 }

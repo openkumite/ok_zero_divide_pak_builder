@@ -1123,6 +1123,7 @@ dependencies = [
  "image",
  "kumite_pak",
  "kumite_sdk",
+ "ok_pak_common",
  "postcard",
  "serde",
  "serde_json",

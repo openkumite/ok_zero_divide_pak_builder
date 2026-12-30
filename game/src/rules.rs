@@ -1,7 +1,7 @@
 //! The disc's own fighting rules, as `src/rules.rs` of the builder writes them: commands, moves, the volumes that hit
 //! and get hit, and the paired motions of throws. Angles are 4096 a turn, lengths 256 a metre, times 30 a second.
 use anyhow::{Context, Result, ensure};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, sync::Arc};
 
 pub const UNIT: f32 = 1. / 256.;
 /// The bits of a pad as the disc's commands name them.
@@ -131,6 +131,8 @@ impl Move {
     pub fn gravity(&self) -> i16 { self.fields[15] }
     pub fn id(&self) -> i16 { self.fields[16] }
     pub fn class(&self) -> u16 { self.word(17) }
+    /// A sound and the step it comes at.
+    pub fn sound(&self) -> Option<(u8, u16)> { Some(((self.word(18) >> 8) as u8, self.word(18) & 255)).filter(|s| s.0 > 0) }
     pub fn launch(&self) -> [i16; 2] { [self.fields[20], self.fields[21]] }
     pub fn throws(&self) -> bool { self.flags() & 0x8000 != 0 }
     pub fn shoots(&self) -> bool { self.flags() & 0x4000 != 0 }
@@ -176,11 +178,10 @@ pub struct Rules {
 
 struct Reader(std::vec::IntoIter<i16>);
 impl Reader {
-    fn open(path: &str) -> Result<Self> {
-        let data = crate::read(path)?;
+    fn open(data: &[u8]) -> Result<Self> {
         let words: Vec<_> = data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
         let mut r = Self(words.into_iter());
-        ensure!(r.next()? == 1, "{path} is another version's: build the pak again");
+        ensure!(r.next()? == 1, "The fighting rules are another version's: build the pak again");
         Ok(r)
     }
     fn next(&mut self) -> Result<i16> {
@@ -200,24 +201,27 @@ impl Reader {
 }
 
 thread_local! {
-    static KEPT: RefCell<Vec<(usize, Rc<Rules>)>> = const { RefCell::new(Vec::new()) };
+    static KEPT: RefCell<Vec<(usize, Arc<Rules>)>> = const { RefCell::new(Vec::new()) };
 }
 
 impl Rules {
     /// The rules of a fighter. The last four stay in memory.
-    pub fn load(id: usize) -> Result<Rc<Self>> {
+    pub fn load(id: usize) -> Result<Arc<Self>> {
         if let Some(r) = KEPT.with_borrow(|k| k.iter().find(|(n, _)| *n == id).map(|(_, r)| r.clone())) {
             return Ok(r);
         }
-        let rules = Rc::new(Self::read(id)?);
+        let rules = Arc::new(Self::parse(&crate::read(&Self::file(id))?)?);
         KEPT.with_borrow_mut(|k| {
             k.truncate(3);
             k.insert(0, (id, rules.clone()));
         });
         Ok(rules)
     }
-    fn read(id: usize) -> Result<Self> {
-        let mut r = Reader::open(&format!("rules/{}.bin", crate::NAMES[id].to_ascii_lowercase()))?;
+    pub fn file(id: usize) -> String {
+        format!("rules/{}.bin", crate::NAMES[id].to_ascii_lowercase())
+    }
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let mut r = Reader::open(data)?;
         let mut commands = Vec::new();
         for _ in 0..r.count()? {
             let mut steps = Vec::new();
@@ -379,8 +383,14 @@ pub struct Throw {
 }
 impl Throw {
     /// What `id` can do to each of `victims`.
-    pub fn load(id: usize, victims: &[usize]) -> Result<Vec<Rc<Vec<Self>>>> {
-        let mut r = Reader::open(&format!("rules/{}_throws.bin", crate::NAMES[id].to_ascii_lowercase()))?;
+    pub fn load(id: usize, victims: &[usize]) -> Result<Vec<Arc<Vec<Self>>>> {
+        Self::parse(&crate::read(&Self::file(id))?, victims)
+    }
+    pub fn file(id: usize) -> String {
+        format!("rules/{}_throws.bin", crate::NAMES[id].to_ascii_lowercase())
+    }
+    pub fn parse(data: &[u8], victims: &[usize]) -> Result<Vec<Arc<Vec<Self>>>> {
+        let mut r = Reader::open(data)?;
         let mut out: Vec<_> = (0..crate::COUNT).map(|_| Vec::new()).collect();
         for _ in 0..r.count()? {
             let hurt = r.next()?;
@@ -392,7 +402,7 @@ impl Throw {
                 }
             }
         }
-        let out: Vec<_> = out.into_iter().map(Rc::new).collect();
+        let out: Vec<_> = out.into_iter().map(Arc::new).collect();
         Ok(victims.iter().map(|&n| out[n].clone()).collect())
     }
 }

@@ -45,7 +45,7 @@ impl View {
     }
     fn stage(&mut self, data: &Catalog, arena: usize, clock: u32) -> Result<()> {
         let m = self.load(0, &data.arenas[arena].file)?;
-        if let Some(c) = m.clips.first() {
+        if let Some(c) = m.bones.clips.first() {
             m.pose(Mat4::IDENTITY, Some(0), (clock as f32 / 60.) % c.seconds.max(0.01))?;
         }
         Ok(())
@@ -104,23 +104,8 @@ impl View {
             }
             at[i] = p.placed(shot.mix).0;
             lift = lift.max(p.placed(shot.mix).1);
-            let clip = |slot: u16| {
-                m.clips
-                    .iter()
-                    .position(|c| c.slot == slot)
-                    .with_context(|| format!("Missing motion {slot} in {}", m.file))
-            };
-            let rules = &f.rules[i];
-            let slot = rules.get(p.id).and_then(|m| rules.clip(m)).context("Missing move")?.slot;
-            let n = clip(slot)?;
-            let (from, to) = (f32::from(p.since), f32::from(p.frame));
-            let time = ((from + (to - from) * shot.mix) / 30.).min(m.clips[n].seconds);
-            let mix = (f32::from(p.tick) - 1. + shot.mix).max(0.) / 3.;
-            let previous = match p.previous {
-                Some((slot, frame)) if mix < 1. => Some((clip(slot)?, f32::from(frame) / 30., mix)),
-                _ => None,
-            };
-            m.blend(place(p, shot.mix), Some(n), time, previous, p.armor)?;
+            let (slot, time, previous) = p.motion(&f.rules[i], shot.mix).context("Missing move")?;
+            m.play(place(p, shot.mix), slot, time, previous, p.armor)?;
         }
         let mut scene = if at.len() > 2 {
             self.among(f, &shot, &at, height, lift.max(0.), aspect)
@@ -246,7 +231,7 @@ impl View {
                     * Mat4::from_translation(anchor - Vec3::Y * 110.)
                     * Mat4::from_rotation_y(angle)
                     * Mat4::from_scale(Vec3::splat(215. / m.standing_height));
-                m.pose(mat, Some(0), (tick as f32 / 60.) % m.clips[0].seconds.max(0.01))?;
+                m.pose(mat, Some(0), (tick as f32 / 60.) % m.bones.clips[0].seconds.max(0.01))?;
                 m
             };
             scene.meshes.extend(model.meshes());
@@ -274,8 +259,8 @@ impl View {
             center = model.standing_height * 0.51;
             distance *= scale;
             offset *= scale;
-            ensure!(model.clips.len() == def.clips, "Wrong motion count");
-            let c = model.clips.get(clip).context("Missing clip")?;
+            ensure!(model.bones.clips.len() == def.clips, "Wrong motion count");
+            let c = model.bones.clips.get(clip).context("Missing clip")?;
             slot = c.slot;
             model.pose(Mat4::IDENTITY, Some(clip), (clock as f32 / 60.) % c.seconds.max(0.01))?;
             &[Vec2::ZERO]

@@ -100,6 +100,9 @@ pub fn heading(v: Vec2) -> i32 {
     (a.round() as i32).rem_euclid(TURN)
 }
 
+/// The motion before the one that is on, the seconds into it, and how much of the new one is seen.
+pub type Before = (u16, f32, f32);
+
 impl Player {
     pub fn new(fighter: usize, pos: Vec2, foe: usize, at: Vec2) -> Self {
         let look = heading(at - pos);
@@ -156,6 +159,20 @@ impl Player {
         let turned = if turned.abs() > TURN / 4 { 0. } else { turned as f32 * (1. - mix) };
         let angle = (self.heading as f32 - turned) / TURN as f32 * std::f32::consts::TAU;
         (pos.lerp(self.pos, mix), (height + (self.height - height) * mix) * UNIT, -angle)
+    }
+    /// The motion it is in, `mix` of the way from the last step to this one, and the seconds into it; then the one it
+    /// comes from, the seconds into that, and how much of this one is seen already.
+    pub fn motion(&self, rules: &Rules, mix: f32) -> Option<(u16, f32, Option<Before>)> {
+        let slot = rules.clip(rules.get(self.id)?)?.slot;
+        let (from, to) = (f32::from(self.since), f32::from(self.frame));
+        let seen = (f32::from(self.tick) - 1. + mix).max(0.) / 3.;
+        let previous = self.previous.filter(|_| seen < 1.).map(|(slot, frame)| (slot, f32::from(frame) / 30., seen));
+        Some((slot, (from + (to - from) * mix) / 30., previous))
+    }
+    /// Moves it without a movement.
+    pub fn carry(&mut self, by: Vec2) {
+        self.pos += by;
+        self.last.0 += by;
     }
     pub fn remember(&mut self) {
         self.last = (self.pos, self.height, self.heading);

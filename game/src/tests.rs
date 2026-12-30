@@ -572,15 +572,15 @@ fn every_costume_motion_and_stage() -> Result<()> {
             let p = Pick { id, costume };
             let def = g.data.model(p);
             let m = g.view.load(1, &def.file)?;
-            assert_eq!(m.clips.len(), def.clips);
-            count += m.clips.len();
-            for n in 0..m.clips.len() {
-                m.pose(glam::Mat4::IDENTITY, Some(n), m.clips[n].seconds * 0.51)?;
+            assert_eq!(m.bones.clips.len(), def.clips);
+            count += m.bones.clips.len();
+            for n in 0..m.bones.clips.len() {
+                m.pose(glam::Mat4::IDENTITY, Some(n), m.bones.clips[n].seconds * 0.51)?;
             }
             let rules = Rules::load(id)?;
             for n in 0..400 {
                 let Some(clip) = rules.get(n).and_then(|m| rules.clip(m)) else { continue };
-                assert!(m.clips.iter().any(|c| c.slot == clip.slot), "{} has no motion {}", def.file, clip.slot);
+                assert!(m.bones.clips.iter().any(|c| c.slot == clip.slot), "{} has no motion {}", def.file, clip.slot);
             }
         }
         g.arena = id % STAGES;
