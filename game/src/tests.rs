@@ -1,8 +1,9 @@
 use super::*;
-use crate::fight::{CLOCK, GRAB, GUARD, KICK, PUNCH, Phase, Response};
+use crate::fight::{CLOCK, GRAB, GUARD, KICK, PROUD, PUNCH, Phase, Response};
 use crate::player::{ARMOR, EDGE, FULL, Ledge, PARTS, Player, Reaction};
 use crate::rules::{Rules, Throw, pad};
 use button::{DOWN, LEFT, RIGHT, UP};
+use glam::Vec3;
 use sdk::Call;
 use std::{fs::File, io::BufReader};
 
@@ -1047,6 +1048,36 @@ fn it_lightens_for_two_steps_at_a_time() {
     use crate::view::lightning;
     assert_eq!([0, 2, 4, 106, 970].map(|t| lightning(t).map_or(0, |f| f.1)), [1, 2, 0, 1, 1]);
     assert_eq!((0..970).filter(|&t| lightning(t).is_some()).count(), 13 * 4);
+}
+#[test]
+fn the_creature_goes_around_the_ring_and_the_flags_stay_on_their_poles() {
+    use crate::view::{cloth, flight};
+    let way: Vec<_> = (0..12000).map(|n| flight(n as f32 / 60.)).collect();
+    assert!(way.windows(2).all(|w| w[0].distance(w[1]) < 0.6), "it jumps");
+    assert!(way[600].distance(way[660]) < 0.1 && way[600].distance(way[780]) > 20.);
+    let pole = Vec3::new(1., 7.8, -15.);
+    for n in 0..600 {
+        let cloth = cloth(pole, n as f32 / 60.);
+        assert!((cloth[0].0 + cloth[1].0).distance(pole * 2.) < 0.001);
+        assert!(cloth.iter().all(|(at, ..)| at.distance(pole) < 7.1));
+    }
+}
+#[test]
+fn the_winner_poses_once_the_last_move_is_over() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut f = fight(Mode::Versus, [0, 0], 1.6)?;
+    f.players[1].hp = 1;
+    play(&mut f, &[PUNCH], 0, 20);
+    assert_eq!(f.wins, [1, 0]);
+    let posed = (0..600).position(|_| {
+        f.tick(&Input::default());
+        f.players[0].id == PROUD
+    });
+    // Not before its time, and before the next round.
+    assert!(posed.is_some_and(|n| (100..290).contains(&n)) && f.round == 1, "{posed:?}");
+    Ok(())
 }
 #[test]
 fn one_hit_on_the_ground_still_gets_up() -> Result<()> {

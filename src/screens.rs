@@ -15,6 +15,8 @@ const MAP: [usize; 3] = [0xa89b0, 0xa9458, 0xac318];
 /// A page of the effects' picture is one sheet in one palette.
 const PAGE: usize = 256;
 const ACROSS: usize = 4;
+/// How wide the cloth of a flag is on its sheet.
+const FLAG: usize = 61;
 
 /// A 4-bit sheet, 256 pixels wide, as the numbers of its colours.
 fn indices(t: &Tim) -> Vec<u8> {
@@ -150,9 +152,13 @@ fn solid(name: &str, tmd: &[u8], to: &dyn Vfs) -> Result<()> {
     to.write(&format!("models/{name}.glb"), &scene.glb.finish()?)
 }
 /// The other colours of two backdrops, 256 each: the sunset and the night of arena 1, then arena 3's sky and its
-/// lightning. And the bolts, which lie on a sheet of arena 3.
+/// lightning. And the bolts, which lie on a sheet of arena 3, and the cloth of arena 5's flags.
 fn skies(game: &mut Game, to: &dyn Vfs) -> Result<()> {
     let mut out = vec![];
+    let file = game.read("STAGE/STAGE05.DAT")?;
+    let cloth = Tim::packed(Table::parse(&file)?.get(24)?)?;
+    let rows = cloth.pictures()[0].chunks(PAGE * 4).flat_map(|row| row[..FLAG * 4].to_vec()).collect::<Vec<_>>();
+    to.write("images/flag.png", &png(FLAG, cloth.height, &rows)?)?;
     for (arena, n) in [(1, 2), (3, 4)] {
         let file = game.read(&format!("STAGE/STAGE{arena:02}.DAT"))?;
         let file = Table::parse(&file)?;

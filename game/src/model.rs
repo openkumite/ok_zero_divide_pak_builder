@@ -125,6 +125,9 @@ const FADE: [f32; 5] = [0.6, 0.46, 0.32, 0.2, 0.1];
 struct Part {
     layer: Layer,
     shade: Shade,
+    /// The backdrop, which no camera comes nearer to.
+    sky: bool,
+    single: bool,
     seen: bool,
     /// Seen through.
     clear: bool,
@@ -141,6 +144,8 @@ pub struct Bones {
     pub clips: Vec<Clip>,
     pub parents: Vec<Option<usize>>,
     rest: Vec<Local>,
+    /// The creature beside the second ring.
+    flyer: Option<usize>,
     order: Vec<(usize, Option<usize>)>,
     /// Of each joint of the skin its node and what takes a vertex to it.
     pub skin: Vec<(usize, Mat4)>,
@@ -180,7 +185,13 @@ impl Bones {
             ensure!(order.len() > before, "Cycle in skeleton");
         }
         let clips = glb.animations().map(|a| Clip::read(a, blob, actor)).collect::<Result<_>>()?;
-        Ok(Self { clips, parents, rest, order, skin })
+        let flyer = glb.nodes().find(|n| n.name() == Some("flyer")).map(|n| n.index());
+        Ok(Self { clips, parents, rest, flyer, order, skin })
+    }
+    pub fn fly(&mut self, place: Vec3) {
+        if let Some(i) = self.flyer {
+            self.rest[i].t = place;
+        }
     }
     pub fn still(&self) -> Pose {
         (self.rest.clone(), vec![vec![]; self.rest.len()])
@@ -388,6 +399,8 @@ pub struct Piece {
     pub clear: bool,
     /// Without light: its colours are its own.
     pub unlit: bool,
+    /// An arena's triangles that are not seen from behind: each has its own three points.
+    pub single: bool,
     pub name: String,
     pub points: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -414,7 +427,8 @@ pub fn pieces(glb: &gltf::Gltf, actor: bool) -> Result<Vec<Piece>> {
     let bones = glb.skins().next().map_or(0, |s| s.joints().len());
     let mut all = vec![];
     for node in glb.nodes() {
-        let Some(mesh) = node.mesh() else { continue };
+        // (a black block above the ring, whose place nobody knows)
+        let Some(mesh) = node.mesh().filter(|_| node.name() != Some("secret")) else { continue };
         for prim in mesh.primitives() {
             let read = prim.reader(buffer);
             let mat = prim.material();
@@ -461,9 +475,26 @@ pub fn pieces(glb: &gltf::Gltf, actor: bool) -> Result<Vec<Piece>> {
                 ensure!(deltas.len() == points.len(), "Morph count");
                 morphs.push(deltas);
             }
+            let single = !actor && !mat.double_sided() && prim.mode() == Mode::Triangles;
+            if single {
+                points = indices.iter().map(|&i| points[i as usize]).collect();
+                morphs.iter_mut().for_each(|m| *m = indices.iter().map(|&i| m[i as usize]).collect());
+                indices = (0..points.len() as u32).collect();
+            }
             let clear = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
             let (unlit, name) = (mat.unlit(), mat.name().unwrap_or_default().to_string());
-            all.push(Piece { node: node.index(), picture, clear, unlit, name, points, indices, joints, morphs });
+            all.push(Piece {
+                node: node.index(),
+                picture,
+                clear,
+                unlit,
+                single,
+                name,
+                points,
+                indices,
+                joints,
+                morphs,
+            });
         }
     }
     Ok(all)
@@ -586,13 +617,16 @@ impl Model {
                 }
             }
         }
-        for Piece { node, picture, clear, unlit, name, mut points, indices, joints, morphs } in pieces(glb, actor)? {
+        for Piece { node, picture, clear, unlit, single, name, mut points, indices, joints, morphs } in
+            pieces(glb, actor)?
+        {
             // What a fighter has without light and seen through is light itself.
             let glow = actor && clear && unlit;
             if glow {
                 points.iter_mut().for_each(|v| v.material = [1., 1., 1., 0.5]);
             }
             let clear = clear && !actor;
+            let sky = !actor && name == "sky";
             let shade = match &name[..] {
                 _ if actor => Shade::None,
                 "page14_4bpp_clut7980" if model.file.ends_with("arena_03.glb") => Shade::Floor,
@@ -642,6 +676,8 @@ impl Model {
                 model.parts.push(Part {
                     layer,
                     shade,
+                    sky,
+                    single,
                     seen: layer == Layer::Whole,
                     clear: *glass || glow,
                     mesh: id,
@@ -685,6 +721,23 @@ impl Model {
             let mut points = past.clone();
             points.iter_mut().for_each(|v| v.material[3] *= fade);
             ensure!(scene::mesh_move(*id, &points), "Cannot pose {}", self.file);
+        }
+        Ok(())
+    }
+    /// Keeps the backdrop as far as it is from where the fight is usually seen, and leaves out what shows its back.
+    pub fn follow(&mut self, eye: Vec3) -> Result<()> {
+        for p in self.parts.iter_mut().filter(|p| p.sky || p.single) {
+            let mut points = p.posed.clone();
+            if p.sky {
+                points.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) + eye - Vec3::Y * 1.5).into());
+            }
+            for t in points.as_chunks_mut::<3>().0.iter_mut().filter(|_| p.single) {
+                let [a, b, c] = t.each_ref().map(|v| Vec3::from(v.pos));
+                if (b - a).cross(c - a).dot(eye - a) <= 0. {
+                    t.iter_mut().for_each(|v| v.pos = a.into());
+                }
+            }
+            ensure!(scene::mesh_move(p.mesh, &points), "Cannot move {}", self.file);
         }
         Ok(())
     }

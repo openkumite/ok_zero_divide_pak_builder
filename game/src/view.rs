@@ -98,10 +98,19 @@ pub fn lightning(ticks: u32) -> Option<(usize, usize)> {
 /// Ticks of a pause before the camera goes around.
 const AROUND: u32 = 126;
 /// The tick of a result when the picture leaves the one who fell.
-const CUT: u16 = 190;
-/// How far the camera still is from the fight while it flies in.
-fn opening(left: u16) -> f32 {
-    ease((f32::from(left) - f32::from(SET - 62)) / 62.)
+const CUT: u16 = 229;
+/// How far the camera and what it looks at are from their places when a round opens, by turns:
+/// to the right, up and back.
+const OPENINGS: [[Vec3; 2]; 4] = [
+    [Vec3::new(-90., 41., 0.), Vec3::ZERO],
+    [Vec3::new(0.3, 35., 0.5), Vec3::ZERO],
+    [Vec3::new(0., 12., 88.), Vec3::new(0., 9., 0.)],
+    [Vec3::new(34., 5., 80.), Vec3::new(-12., 17., 0.)],
+];
+
+/// How much of the camera's way is left after some ticks: an eighth less at each step.
+fn nearer(ticks: u16) -> f32 {
+    0.875f32.powf(f32::from(ticks) / 2.)
 }
 
 #[derive(Default)]
@@ -109,6 +118,8 @@ pub struct View {
     slots: [Option<Model>; 1 + MOST],
     /// Where the camera looks and from how far, while it follows more than two.
     seen: Option<(Vec2, f32)>,
+    /// The rounds opened so far, and whether the last one still is opening.
+    opened: (usize, bool),
     sheet: Option<Sheet>,
     /// How dark the first arena is: 0 to 1 at dusk, then 2.
     night: Option<f32>,
@@ -118,6 +129,7 @@ pub struct View {
     face: Option<Vec<Vertex>>,
     shell: Option<Vec<Vertex>>,
     bolts: bool,
+    flags: bool,
     /// A flash lights everything.
     flash: bool,
 }
@@ -128,6 +140,43 @@ const EFFECTS: u32 = (1 + MOST as u32) * 128;
 fn ease(t: f32) -> f32 {
     let t = t.clamp(0., 1.);
     t * t * (3. - 2. * t)
+}
+
+/// Where the creature beside the second ring is, seconds into the match: every so often it picks another spot around
+/// the ring, and glides there ever slower.
+pub fn flight(seconds: f32) -> Vec3 {
+    const STAY: f32 = 11.1;
+    // (the angles of the spots from where the camera looks)
+    const SPOTS: [f32; 9] = [-0.19, 3., 1.9, -2.2, 1.4, -0.16, 0.2, -2.7, 2.4];
+    let spot = |n: usize| {
+        let (sin, cos) = SPOTS[n % SPOTS.len()].sin_cos();
+        Vec3::new(sin * 23.9, 8.5 - (n % 3) as f32 * 0.6, cos * -23.9)
+    };
+    let n = (seconds / STAY) as usize;
+    let t = (seconds - n as f32 * STAY).max(0.);
+    let from = n.checked_sub(1).map_or(spot(0) + Vec3::new(1.5, -2., 0.), spot);
+    spot(n).lerp(from, (-0.5 * t).exp())
+}
+
+/// A flag on its pole: pairs of a place, its brightness and its spot on the picture. Each piece of the cloth does what
+/// the one before it did, a little later.
+pub fn cloth(top: Vec3, seconds: f32) -> Vec<(Vec3, f32, [f32; 2])> {
+    const PIECES: usize = 10;
+    let mut at = top;
+    let mut all = vec![];
+    for i in 0..=PIECES {
+        let along = i as f32 / PIECES as f32;
+        let yaw = (seconds * 5. - i as f32 * 0.45).sin() * (0.8 + 1.5 * along);
+        let pitch = -0.22 + (seconds * 3.4 - i as f32 * 0.5).sin() * (0.25 + 0.55 * along);
+        let way = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
+        let up = way.cross(Vec3::Y).cross(way).normalize_or(Vec3::Y);
+        // It is tied to the pole by its tip. One side of it is in the light.
+        let half = if i == 0 { 0.15 } else { 0.85 };
+        let color = 1.25 + 0.55 * yaw.cos();
+        all.extend([(at + up * half, color, [1., along]), (at - up * half, color, [0., along])]);
+        at += way * 0.62;
+    }
+    all
 }
 
 impl View {
@@ -152,7 +201,9 @@ impl View {
         let bright = [1., 1., FLASH][flash];
         m.mood = match arena {
             2 => Some(([0.33, 0.34, 0.34], [0.9, 0.9, 0.88])),
+            1 | 5 => Some(([0.5; 3], [1.5; 3])),
             3 => Some(([0.26, 0.29, 0.29], [1.3, 1.2, 1.4])),
+            7 => Some(([0.7; 3], [1.1; 3])),
             _ => None,
         }
         .map(|(all, above)| model::Mood {
@@ -162,14 +213,20 @@ impl View {
             door,
             cloud,
         });
-        if let Some(c) = m.bones.clips.first() {
-            m.pose(Mat4::IDENTITY, Some(0), (clock as f32 / 60.) % c.seconds.max(0.01))?;
+        m.bones.fly(flight(clock as f32 / 60.));
+        // (one that does not move still has its light)
+        let clip = m.bones.clips.first().map(|c| (clock as f32 / 60.) % c.seconds.max(0.01));
+        if clip.is_some() || m.mood.is_some() {
+            m.pose(Mat4::IDENTITY, clip.map(|_| 0), clip.unwrap_or(0.))?;
         }
         m.run(clock)?;
         self.flash = flash == 2;
         Ok(())
     }
-    fn show(&self, eye: Vec3, aim: Vec3, actors: &[Vec2], tick: u32) -> Scene {
+    fn show(&mut self, eye: Vec3, aim: Vec3, actors: &[Vec2], tick: u32) -> Result<Scene> {
+        if let Some(m) = &mut self.slots[0] {
+            m.follow(eye)?;
+        }
         let mut s = Scene::new(eye.into(), aim.into(), 0.64);
         s.background = self.slots[0].as_ref().map(|m| m.sky);
         s.tick = tick;
@@ -195,7 +252,7 @@ impl View {
                 s.meshes.extend(m.meshes(clear));
             }
         }
-        s
+        Ok(s)
     }
     pub fn battle(&mut self, data: &Catalog, picks: &[Pick], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         let shot = f.displayed();
@@ -263,9 +320,9 @@ impl View {
             m.haunt(shot.ticks / 2)?;
         }
         let mut scene = if at.len() > 2 {
-            self.among(f, &shot, &at, height, lift.max(0.), aspect)
+            self.among(f, &shot, &at, height, lift.max(0.), aspect)?
         } else {
-            let duel = self.between(f, &shot, &at, height, lift, aspect);
+            let duel = self.between(f, &shot, &at, height, lift, aspect)?;
             Scene { fov: LENS, ..duel }
         };
         self.sprites(&mut scene, &shot, arena)?;
@@ -307,9 +364,35 @@ impl View {
         if !shells.is_empty() {
             self.shells(scene, &shells)?;
         }
+        if arena == 4 {
+            self.flags(scene, shot.ticks as f32 / 60.)?;
+        }
         if let Some((which, _)) = lightning(shot.ticks).filter(|_| arena == 2) {
             self.bolt(scene, which)?;
         }
+        Ok(())
+    }
+    /// The three flags around the fifth ring.
+    fn flags(&mut self, scene: &mut Scene, seconds: f32) -> Result<()> {
+        const FLAG: u32 = EFFECTS + 41;
+        if !self.flags {
+            let im = crate::png(&crate::read("images/flag.png")?)?;
+            ensure!(scene::material(FLAG, im.dimensions().into(), Filter::Sharp, &im), "Flags rejected");
+            self.flags = true;
+        }
+        let (mut points, mut indices) = (vec![], vec![]);
+        for (n, top) in [[0., 7.8, -15.6], [-12.5, 7.8, 12.5], [12.5, 5.86, 12.5]].into_iter().enumerate() {
+            let first = points.len() as u32;
+            for (pos, color, [u, v]) in cloth(top.into(), seconds + n as f32 * 1.7) {
+                let color = [color, color, color, 1.];
+                points.push(Vertex { pos: pos.into(), uv: [u, v], color, material: [1.; 4], normal: [0.; 4] });
+            }
+            for i in (first..points.len() as u32 - 2).step_by(2) {
+                indices.extend([0, 1, 2, 2, 1, 3].map(|k| i + k));
+            }
+        }
+        ensure!(scene::mesh(FLAG, FLAG, Surface::Translucent, true, &points, &indices), "Flags rejected");
+        scene.meshes.push(FLAG);
         Ok(())
     }
     /// The bolt of a flash, from the clouds to the horizon.
@@ -362,7 +445,7 @@ impl View {
         Ok(())
     }
     /// The picture of three or four: from higher, to tell who stands behind whom.
-    fn among(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, rise: f32, aspect: f32) -> Scene {
+    fn among(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, rise: f32, aspect: f32) -> Result<Scene> {
         let mut shown: Vec<_> = (0..at.len()).filter(|&i| shot.players[i].alive()).map(|i| at[i]).collect();
         if shown.is_empty() {
             shown = at.to_vec();
@@ -373,24 +456,31 @@ impl View {
             (along.clone().fold(f32::MAX, f32::min), along.fold(f32::MIN, f32::max))
         };
         let ((left, right), (far, near)) = (range(axis), range(deep));
-        let intro = if let Phase::Ready(n) = f.phase { opening(n) } else { 0. };
         let zoom = if f.camera == Camera::Wide { 1.25 } else { 1. };
         let middle = axis * (left + right) * 0.5 + deep * (far + near) * 0.5;
         let need = ((right - left + 2.9) / (aspect * 0.62)).max(height * 2.3 + rise * 1.5) + (near - far) * 0.62;
         // Those who fall out of the match let the camera go to the others, but not at once.
-        let (mid, distance) = match self.seen.filter(|_| intro == 0.) {
+        let (mid, distance) = match self.seen.filter(|_| !matches!(f.phase, Phase::Ready(_))) {
             Some((mid, distance)) => (mid.lerp(middle, 0.08), distance + (need * zoom - distance) * 0.08),
             None => (middle, need * zoom),
         };
         self.seen = Some((mid, distance));
-        let distance = distance + intro * 4.;
-        let angle = f.progress().map_or(0.7 * intro, |t| 0.4 - 0.6 * t);
+        let angle = f.progress().map_or(0., |t| 0.4 - 0.6 * t);
         let orbit = Vec2::from_angle(angle).rotate(deep);
         let center = height * 0.5 + rise * 0.4;
-        let eye = xyz(mid + orbit * distance * 0.94, center + 0.5 + distance * 0.3 + intro * 3.);
-        self.show(eye, xyz(mid, center), at, shot.ticks)
+        let eye = xyz(mid + orbit * distance * 0.94, center + 0.5 + distance * 0.3);
+        let [from, to] = self.enter(f, axis);
+        self.show(eye + from, xyz(mid, center) + to, at, shot.ticks)
     }
-    fn between(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, lift: f32, aspect: f32) -> Scene {
+    fn between(
+        &mut self,
+        f: &Fight,
+        shot: &Snapshot,
+        at: &[Vec2],
+        height: f32,
+        lift: f32,
+        aspect: f32,
+    ) -> Result<Scene> {
         let axis = shot.axis;
         let phase = if f.progress().is_some() { Phase::Play } else { f.phase };
         let fallen = shot.players.iter().position(|p| p.out && p.height < -2. / UNIT);
@@ -408,12 +498,11 @@ impl View {
         let mut edge = over[0].max(over[1]);
         // Seen from outside the ring, a fighter below its edge is not behind the floor.
         let mut side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
-        let intro = if let Phase::Ready(n) = phase { opening(n) } else { 0. };
         let mut rise = lift.max(0.);
         let mut end = 0.;
         // The winner alone, in the middle.
         if let (Phase::Result(n), Some(w)) = (phase, f.winner()) {
-            end = if fallen.is_some() { 1. } else { ease((f32::from(n) - 190.) / 60.) };
+            end = 1. - nearer(n.saturating_sub(fight::POSE));
             mid = mid.lerp(at[w], end);
             gap *= 1. - end;
             edge *= 1. - end;
@@ -421,7 +510,7 @@ impl View {
             rise *= 1. - end;
         }
         // The disc's distance, farther away on a screen narrower than its own; it comes closer slowly.
-        let need = (gap * 1.27 * (4. / 3. / aspect).max(1.)).max(2.9) + rise * 0.9 + edge * 1.8;
+        let need = ((0.5 + gap * 1.03) * (4. / 3. / aspect).max(1.)).max(3.5) + rise * 0.9 + edge * 1.8;
         let near = match self.seen {
             Some((_, near)) if matches!(phase, Phase::Play) => {
                 near + (need - near) * if need > near { 0.15 } else { 0.012 }
@@ -429,7 +518,7 @@ impl View {
             _ => need,
         };
         self.seen = Some((mid, near));
-        let distance = near + intro * 10.6;
+        let distance = near;
         let t = shot.ticks.saturating_sub(u32::from(READY)) as f32;
         let fade = (t / 45.).min(1.);
         let (turn, zoom) = match f.camera {
@@ -452,13 +541,27 @@ impl View {
             let ahead = crate::player::facing(shot.players[w].heading);
             axis.perp().angle_to(ahead) * 0.6
         });
-        let angle = side + f.progress().map_or(1.5 * intro + turn + close * end, |t| 0.53 - 0.83 * t);
+        let angle = side + f.progress().map_or(turn + close * end, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
-        let center = 1.26 + rise * 0.54 - edge * 0.8;
-        let eye = xyz(mid + orbit * distance, center + intro * 5.9 + edge * 0.6);
+        let center = (near * 0.205).max(1.17) + rise * 0.54 - edge * 0.8;
+        let eye = xyz(mid + orbit * distance, center + edge * 0.6);
         // It looks up a little.
-        let center = center + near * 0.075 * (1. - intro);
-        self.show(eye, xyz(mid, center), at, shot.ticks)
+        let center = center + near * 0.075;
+        let [from, to] = self.enter(f, axis);
+        self.show(eye + from, xyz(mid, center) + to, at, shot.ticks)
+    }
+
+    /// Where the camera and what it looks at still are from their places.
+    fn enter(&mut self, f: &Fight, axis: Vec2) -> [Vec3; 2] {
+        let Phase::Ready(n) = f.phase else {
+            self.opened.1 = false;
+            return [Vec3::ZERO; 2];
+        };
+        if !self.opened.1 {
+            self.opened = (self.opened.0 + 1, true);
+        }
+        let back = axis.perp();
+        OPENINGS[(self.opened.0 - 1) % 4].map(|v| (xyz(axis * v.x + back * v.z, v.y)) * nearer(SET.saturating_sub(n)))
     }
 
     /// A picture of the menus behind the models: `at` in the disc's dots, `from` in parts of the picture.
@@ -655,7 +758,7 @@ impl View {
         let mid = direction.perp() * offset;
         let aim = xyz(mid, center);
         let height = if who.is_some() { center + 0.35 } else { 6.2 };
-        scene::show(Some(self.show(xyz(mid + direction * distance, height), aim, actors, clock)));
+        scene::show(Some(self.show(xyz(mid + direction * distance, height), aim, actors, clock)?));
         Ok(slot)
     }
 }
