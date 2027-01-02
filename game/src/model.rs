@@ -421,6 +421,8 @@ pub struct Model {
     pub tick: u32,
     /// The color of a fighter's shadow.
     pub cast: [f32; 4],
+    /// How high the floor is that the shadow falls on.
+    pub floor: f32,
     /// How far the shadow of a point falls, for each meter of its height.
     pub lean: Vec2,
     /// A fighter flat on the floor: the mesh, its triangles and vertices.
@@ -595,6 +597,7 @@ impl Model {
             worn: Worn::new(gear::of(file)),
             tick: 0,
             cast: [0., 0., 0., 1.],
+            floor: 0.,
             lean: Vec2::ZERO,
             dark: None,
             mood: None,
@@ -1120,11 +1123,13 @@ impl Model {
         }
         if let Some((id, _, shape)) = &mut self.dark {
             // One who fell from the arena has none.
-            let over = placement.w_axis.y > -0.1;
+            let over = placement.w_axis.y > self.floor - 0.1;
             let all = self.parts.iter().filter(|p| p.cast).flat_map(|p| p.posed.iter().map(|v| (p.seen && over, v)));
             for (flat, (seen, v)) in shape.iter_mut().zip(all) {
                 let [x, y, z] = v.pos;
-                flat.pos = if seen { [x + self.lean.x * y, 0.012, z + self.lean.y * y] } else { [0.; 3] };
+                let high = y - self.floor;
+                flat.pos =
+                    if seen { [x + self.lean.x * high, self.floor + 0.012, z + self.lean.y * high] } else { [0.; 3] };
                 flat.color = self.cast;
             }
             ensure!(scene::mesh_move(*id, shape), "Cannot pose a shadow");
