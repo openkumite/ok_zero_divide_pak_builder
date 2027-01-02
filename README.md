@@ -103,7 +103,7 @@ lets more damage through. With **Unit Break** on, a part that is worn out flies 
 
 A fighter who steps over the edge hangs on until the balance is back. One knocked over it in the
 air is out. A knockout, a ring out, or more health at time up wins a round. Hits score points based
-on damage and combo length. Winning a round adds a bonus based on the time left.
+on damage and combo length. Winning a round adds a bonus based on the life left.
 
 ## Multiplayer
 
@@ -149,8 +149,8 @@ differences are possible.
 Specific to this pak are the CPU opponent (it enters the disc's commands, but how it chooses them
 is not the disc's), the multiplayer pages and display, and the speed of WILD3's shots. The menus, the
 camera, the effects and the light of the arenas are written after what the disc's game shows, with its
-own pictures and sounds. Story endings, memory card saves and the disc's replays are not implemented,
-and the tile shuffle in arena 10 is missing. Where the birds, the long neck and the candles' fire of arenas
+own pictures and sounds. The page for the player's name, memory card saves and the disc's replays are
+not implemented. Where the birds, the long neck and the candles' fire of arenas
 6 and 7 are is set by eye.
 
 ## Development

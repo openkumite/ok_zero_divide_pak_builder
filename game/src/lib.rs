@@ -2,6 +2,7 @@
 #![cfg_attr(not(feature = "game"), allow(dead_code))]
 mod cpu;
 mod effects;
+mod ending;
 pub mod fight;
 pub mod model;
 mod party;
@@ -49,9 +50,9 @@ const DATA: [[&str; 4]; COUNT] = [
 ];
 /// The arena each fighter is at home in, from the disc's list.
 const HOMES: [usize; COUNT] = [2, 0, 7, 3, 6, 4, 5, 1, 8, 9, 0];
-/// The rooms of each level of the tower, from the lowest.
-const LEVELS: [usize; 4] = [3, 4, 1, 1];
-const ROOMS: usize = 9;
+/// The rooms of each level of the tower, from the lowest. The last one is only for who lost no round before it.
+const LEVELS: [usize; 5] = [3, 4, 1, 1, 1];
+const ROOMS: usize = 10;
 /// The level of the next fight, its first room and the one after its last.
 fn floor(beaten: u16) -> (usize, usize, usize) {
     let mut first = 0;
@@ -64,13 +65,8 @@ fn floor(beaten: u16) -> (usize, usize, usize) {
     }
     (LEVELS.len() - 1, ROOMS - 1, ROOMS)
 }
-/// Who waits in each room.
-fn foes(hero: usize) -> [usize; ROOMS] {
-    let others = [1, 2, 3, 4, 5, 6, 7, 0].into_iter().filter(|&i| i != hero).take(7);
-    let bosses = [8, 9].map(|i| if i == hero { 10 } else { i });
-    let mut all = others.chain(bosses);
-    std::array::from_fn(|_| all.next().unwrap_or(9))
-}
+/// Who waits in each room, from the disc's list. The hero meets a double too.
+const FOES: [usize; ROOMS] = [1, 2, 3, 5, 7, 4, 6, 0, 8, 9];
 
 /// What the game keeps.
 #[derive(Clone, Copy, Serialize, Deserialize)]
@@ -127,6 +123,25 @@ fn read(file: &str) -> Result<Vec<u8>> {
 }
 fn png(bytes: &[u8]) -> Result<image::RgbaImage> {
     Ok(image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8())
+}
+/// The pictures of an ending; its texts are dark on light.
+fn story(ending: usize) -> Result<()> {
+    let set = ["zulued", "xtaled"][ending];
+    for n in (0..6).chain(ending::LINES) {
+        let mut im = png(&read(&format!("images/{set}_text_{n:02}.png"))?)?;
+        for p in im.pixels_mut() {
+            *p = image::Rgba([255, 255, 255, 255 - p[0]]);
+        }
+        ensure!(sdk::texture(picture::STORY + n as u32, im.dimensions().into(), false, &im), "Cannot display {set}");
+    }
+    let scene = [["zulued_00_06", "zulued_00_07"], ["xtaled_04_00", "xtaled_04_01"]][ending];
+    image(picture::SCENE, scene[0])?;
+    image(picture::SCENE + 1, scene[1])?;
+    image(picture::SCENE + 2, "march")?;
+    for n in 25..=32 {
+        image(picture::CARDS + n - 25, &format!("{set}_00_{n}"))?;
+    }
+    Ok(())
 }
 fn image(id: u32, name: &str) -> Result<()> {
     let im = png(&read(&format!("images/{name}.png"))?)?;
@@ -185,7 +200,7 @@ enum Page {
     Party,
     Battle,
     Gallery,
-    Clear,
+    Ending,
 }
 
 struct Divide {
@@ -204,6 +219,8 @@ struct Divide {
     arena: usize,
     /// The rooms of the tower that are done, and the next one.
     beaten: u16,
+    /// The beaten rooms in their order.
+    path: Vec<usize>,
     room: usize,
     arcade_score: u32,
     arcade_time: u32,
@@ -260,6 +277,16 @@ fn say(id: u8) {
     sdk::sound_file(SoundFile { path: &path, volume: 0.42, speed: 1., voice: None, loop_at: None });
 }
 
+/// The track of a boss that speaks, or the silence around it.
+fn speech(f: &Fight) -> Option<Option<usize>> {
+    let boss = f.boss?;
+    if let Some((n, _)) = f.opening() {
+        return Some((n >= 17).then_some([3, 1][boss]));
+    }
+    let Phase::Result(n) = f.phase else { return None };
+    f.last_words().filter(|w| n >= w[0]).map(|_| Some([4, 2][boss]))
+}
+
 impl Divide {
     fn open() -> Result<Self> {
         let data = Catalog::load()?;
@@ -295,6 +322,8 @@ impl Divide {
         }
         // Only the clean palette for the copyright line. The others are for the crests on the same page.
         image(38, "systim_02_pal15")?;
+        image(picture::CRESTS, "systim_02_pal13")?;
+        image(picture::CRESTS + 1, "systim_02_pal14")?;
         for (n, (name, light)) in
             [("select_02", 0.37), ("select_00", 1.), ("systim_02_pal15", 1.)].into_iter().enumerate()
         {
@@ -311,6 +340,26 @@ impl Divide {
                 ensure!(sdk::texture(id, im.dimensions().into(), false, &im), "Cannot display {name}");
             }
         }
+        let board = png(&read("images/sysall_02_00_pal00.png")?)?;
+        // (the 15 colors of its palette are in the order of their light)
+        let mut colors: Vec<_> = board.pixels().map(|p| p.0).collect();
+        colors.sort_unstable();
+        colors.dedup();
+        ensure!(colors.len() == 15, "Wrong circuit");
+        for step in 0..14 {
+            let mut im = board.clone();
+            for p in im.pixels_mut() {
+                if let Ok(n @ 1..) = colors.binary_search(&p.0) {
+                    p.0 = colors[14 - (step + 27 - n) % 14];
+                }
+            }
+            ensure!(sdk::texture(picture::BOARD + step as u32, [96, 80], false, &im), "Cannot display the circuit");
+        }
+        let white = image::RgbaImage::from_pixel(1, 1, image::Rgba([255; 4]));
+        ensure!(
+            sdk::texture(picture::WHITE, [1, 1], false, &white) && sdk::mixed(picture::WHITE, [1, 1], &white),
+            "White texture"
+        );
         // The menus take buttons, not fingers, so the on-screen pad stays up on every page. Its face buttons
         // carry the numbers the move list and the hints use.
         sdk::touch_menu(false);
@@ -331,6 +380,7 @@ impl Divide {
             picks: DEFAULTS,
             arena: 0,
             beaten: 0,
+            path: vec![],
             room: 0,
             arcade_score: 0,
             arcade_time: 0,
@@ -361,8 +411,9 @@ impl Divide {
             Page::Title | Page::Options => None,
             // It starts a moment after the first picture.
             Page::Battle if self.game.as_ref().is_some_and(|g| g.round == 1 && g.ticks < 23) => None,
+            Page::Battle if let Some(speech) = self.game.as_ref().and_then(speech) => speech,
             Page::Battle | Page::Gallery => ARENAS.get(self.stage()).copied(),
-            Page::Clear => Some(3),
+            Page::Ending => (self.clock >= ending::span(self.ending())[1]).then_some(19 + self.ending()),
             _ => Some(14),
         };
         if self.track == Some(n) {
@@ -374,14 +425,23 @@ impl Divide {
         sdk::music_file(file.as_deref().map(|path| MusicFile {
             path,
             gain: 0.84,
-            looped: true,
+            looped: n.is_none_or(|n| (5..19).contains(&n)),
             start: 0.,
             loop_at: 0.,
         }));
     }
+    /// Which of the two: the one of the last boss that was beaten.
+    fn ending(&self) -> usize {
+        usize::from(self.beaten >> (ROOMS - 1) & 1)
+    }
     fn go(&mut self, page: Page) {
-        if page == Page::Title && matches!(self.page, Page::Battle | Page::Clear) {
+        if page == Page::Title && matches!(self.page, Page::Battle | Page::Ending) {
             self.opening = 0;
+        }
+        if page == Page::Ending
+            && let Err(e) = story(self.ending())
+        {
+            sdk::exit(&format!("Zero Divide: {e:#}"));
         }
         self.page = page;
         self.hover = [0; 2];
@@ -423,6 +483,9 @@ impl Divide {
         game.set_handicap(self.options.health);
         if mode == Mode::Arcade {
             game.score[0] = self.arcade_score;
+            if self.room >= ROOMS - 2 {
+                game.meet(self.room + 2 - ROOMS);
+            }
         }
         self.game = Some(game);
         self.cursor = match mode {
@@ -436,7 +499,7 @@ impl Divide {
     }
     /// Who waits in the chosen room.
     fn foe(&self) -> usize {
-        foes(self.picks[0].id)[self.room]
+        FOES[self.room]
     }
     fn arcade(&self) -> bool {
         self.cursor == 0
@@ -660,11 +723,17 @@ impl Divide {
                 if mode == Mode::Arcade && g.wins[0] == g.goal && !g.lost() {
                     self.arcade_score = g.score[0];
                     self.beaten |= 1 << self.room;
-                    if self.beaten.count_ones() as usize == ROOMS {
-                        self.go(Page::Clear);
-                    } else {
+                    self.path.push(self.room);
+                    let hidden = self.room == ROOMS - 2 && self.tally[1..] == [0; 2];
+                    if self.room < ROOMS - 2 || hidden {
                         self.tower();
+                    } else {
+                        self.go(Page::Ending);
                     }
+                    return;
+                }
+                if mode == Mode::Arcade && g.boss == Some(1) {
+                    self.go(Page::Ending);
                     return;
                 }
                 self.start(mode);
@@ -677,6 +746,7 @@ impl Divide {
     fn choose(&mut self, mode: usize) {
         self.cursor = mode;
         self.beaten = 0;
+        self.path.clear();
         (self.arcade_score, self.arcade_time, self.tally) = (0, 0, [0; 3]);
         self.picks = DEFAULTS;
         if mode == 2 {
@@ -831,7 +901,7 @@ impl Divide {
                 Key::Start | Key::Back => self.go(Page::Select(0)),
                 _ => {}
             },
-            Page::Clear => {
+            Page::Ending => {
                 if confirm || back {
                     self.go(Page::Title);
                 }
@@ -868,6 +938,9 @@ impl Divide {
             if self.chosen > 0 {
                 self.chosen += 1;
             }
+            if self.page == Page::Ending && self.clock >= ending::span(self.ending())[2] {
+                self.go(Page::Title);
+            }
             if let Some(&(_, key)) = input.keys.first() {
                 self.menu(key);
             } else if self.page == Page::Select(0) && self.cursor == 0 && self.chosen == 0 && self.clock >= SELECT_TICKS
@@ -902,7 +975,7 @@ impl Divide {
         match self.page {
             Page::Title | Page::Options | Page::Party => sdk::scene::show(None),
             Page::Briefing => {
-                wire = self.view.tower(self.beaten, self.room, self.clock, aspect)?;
+                wire = self.view.tower(self.beaten, self.room, &self.path, self.clock, aspect)?;
             }
             Page::Duel => self.view.portraits(
                 &self.data,
@@ -933,13 +1006,18 @@ impl Divide {
                     false,
                 )?;
             }
-            Page::Gallery | Page::Clear => {
-                let (clip, cam) = if self.page == Page::Gallery {
-                    (self.clip, [self.yaw, self.zoom, 0.])
-                } else {
-                    (0, [t * 0.01, 5.6, 0.])
-                };
-                slot = self.view.preview(&self.data, self.arena, Some(self.picks[0]), clip, self.clock, cam)?;
+            Page::Ending => {
+                let start = ending::span(0)[0];
+                match ending::show(self.ending(), self.clock).0 {
+                    ending::Show::Story(_) if self.ending() == 0 => {
+                        self.view.face(ending::shapes(self.clock - start), aspect)?;
+                    }
+                    _ => sdk::scene::show(None),
+                }
+            }
+            Page::Gallery => {
+                let cam = [self.yaw, self.zoom, 0.];
+                slot = self.view.preview(&self.data, self.arena, Some(self.picks[0]), self.clip, self.clock, cam)?;
             }
         }
         sdk::draw(ui::draw(self, size, slot, camera.as_ref(), &wire));

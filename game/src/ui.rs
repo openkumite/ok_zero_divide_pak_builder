@@ -1,6 +1,7 @@
 //! The disc's screens are 512 x 240 in the middle of the display, at 4:3. What it did not have uses a 960 x 540 area.
 use crate::{
     Divide, NAMES, Page,
+    ending::{self, Show},
     fight::{self, Fight, Mode, Phase, Response, Snapshot},
     party::{self, Party, Rule, Way},
     player::{FULL, Ledge},
@@ -41,6 +42,16 @@ pub mod picture {
     pub const STONE: u32 = 49;
     /// The state of each of two fighters.
     pub const UNITS: u32 = 52;
+    /// One white dot, as a picture and to take light off what is below.
+    pub const WHITE: u32 = 56;
+    /// Of the endings: the texts, the picture's parts, the noise and the cards.
+    pub const STORY: u32 = 100;
+    pub const SCENE: u32 = 130;
+    pub const CARDS: u32 = 140;
+    /// The circuit behind the map's fighters: its light runs outwards in 14 steps.
+    pub const BOARD: u32 = 150;
+    /// The two bosses' colors of the page with the crests.
+    pub const CRESTS: u32 = 170;
     pub const SHADES: u32 = 54;
 }
 use picture as pic;
@@ -105,14 +116,10 @@ impl Canvas {
         }
     }
     fn emblem(&mut self, id: usize, x: f32, y: f32, alpha: u8) {
-        let tint = [255, 255, 255, alpha];
-        if id < crate::STANDARD {
-            let cell = [0, 1, 2, 3, 4, 7, 6, 5][id];
-            let src = [40. * (cell % 6) as f32, 64. + 24. * (cell / 6) as f32, 40., 24.];
-            self.piece(30 + id as u32, src, [x - 20., y - 12., 40., 24.], tint);
-        } else {
-            self.small(pic::PLAIN, x - 4. * NAMES[id].len() as f32, y - 4., NAMES[id], 8., tint);
-        }
+        let cell = [0, 1, 2, 3, 4, 7, 6, 5, 8, 9, 10][id];
+        let texture = [30, 31, 32, 33, 34, 35, 36, 37, pic::CRESTS, pic::CRESTS + 1, 38][id];
+        let src = [40. * (cell % 6) as f32, 64. + 24. * (cell / 6) as f32, 40., 24.];
+        self.piece(texture, src, [x - 20., y - 12., 40., 24.], [255, 255, 255, alpha]);
     }
     /// A grey box of choices.
     fn menu(&mut self, items: &[&str], chosen: usize) {
@@ -403,6 +410,49 @@ impl Canvas {
             self.emblem(i, x + w * 0.5, 220., (size * 2. * 255.).min(255.) as u8);
         }
     }
+    /// Takes light off the whole display.
+    fn dim(&mut self, by: f32) {
+        let at = self.spot(self.whole());
+        self.list.push(Draw::Mixed { picture: pic::WHITE, at, mix: Mix::Subtract(by) });
+    }
+    fn ending(&mut self, g: &Divide) {
+        let (show, dark) = ending::show(g.ending(), g.clock);
+        let all = [0., 0., 256., 256.];
+        if g.ending() == 1 || !matches!(show, Show::Story(_)) {
+            self.fill(self.whole(), [0, 0, 0, 255]);
+        }
+        match show {
+            Show::Nothing => {}
+            Show::Story(page) => {
+                let (x, n) = if g.ending() == 0 { (224., [0, 2, 1][page]) } else { (128., page as u32) };
+                self.piece(pic::STORY + n, all, [x, 32., 256., 128.], FULL_TINT);
+                self.piece(pic::STORY + 3 + page as u32, all, [128., 128., 256., 128.], FULL_TINT);
+            }
+            Show::Credits(by, lines) => {
+                self.list.push(Draw::Clip(Some(self.spot([0., 0., 512., 240.]))));
+                for (n, wide) in [256., 256., 512.].into_iter().enumerate().take(2 + g.ending()) {
+                    let at = [256. * n as f32 - by, 0., wide, 240.];
+                    self.piece(pic::SCENE + n as u32, [0., 0., 256., 240.], at, FULL_TINT);
+                }
+                for (n, y) in lines {
+                    self.piece(pic::STORY + n as u32, all, [128., y, 256., 32.], FULL_TINT);
+                }
+                self.list.push(Draw::Clip(None));
+            }
+            Show::Noise | Show::Card => {
+                let first = if show == Show::Noise { 0 } else { 2 + 2 * g.options.difficulty as u32 };
+                for n in 0..2 {
+                    self.piece(
+                        pic::CARDS + first + n,
+                        [0., 0., 256., 256.],
+                        [256. * n as f32, 0., 256., 240.],
+                        FULL_TINT,
+                    );
+                }
+            }
+        }
+        self.dim(dark);
+    }
     /// The tower's map. Its solids are behind this.
     fn map(&mut self, g: &Divide, wire: &[[Vec2; 2]]) {
         let [sx, sy, sw, sh] = self.whole();
@@ -434,7 +484,8 @@ impl Canvas {
         let boxes = [(24., 144., pic::WIDE), (392., 16., pic::WIDE_RED)];
         for ((x, y, font), id) in boxes.into_iter().zip([g.picks[0].id, g.foe()]) {
             self.fill([x, y, 96., 80.], [0, 0, 0, 255]);
-            self.piece(3, [0., 0., 96., 80.], [x, y, 96., 80.], FULL_TINT);
+            let step = pic::BOARD + g.clock / 3 % 14;
+            self.piece(step, [0., 0., 256., 256.], [x, y, 96., 80.], [107, 107, 107, 255]);
             self.piece(11 + id as u32, [0., 0., 256., 256.], [x, y, 96., 80.], FULL_TINT);
             self.big(font, x, y + 64., NAMES[id], FULL_TINT);
         }
@@ -527,7 +578,11 @@ impl Canvas {
             return;
         }
         match f.phase {
-            Phase::Ready(t) if t > fight::SET => self.rect(self.screen(), [0, 0, 0, 255]),
+            Phase::Ready(t) if t > fight::SET => {
+                if f.opening().is_none_or(|o| o.0 == 0) {
+                    self.rect(self.screen(), [0, 0, 0, 255]);
+                }
+            }
             Phase::Ready(t) if t > fight::SET - 4 => {}
             Phase::Ready(t) if t > fight::SET - 54 => {
                 self.piece(pic::SET, [0., 64., 256., 64.], [128., 80., 256., 64.], FULL_TINT);
@@ -556,7 +611,10 @@ impl Canvas {
                         self.big(pic::WIDE_GOLD, 216., 178., &seconds(time), FULL_TINT);
                     }
                 }
-                if (if f.ring_out { fight::CUT } else { fight::WINNER }..f.end()).contains(&n) && f.winner().is_some() {
+                if (if f.ring_out { fight::CUT } else { fight::WINNER }..f.end()).contains(&n)
+                    && f.winner().is_some()
+                    && f.last_words().is_none()
+                {
                     self.piece(pic::WINNER, [0., 128., 256., 64.], [128., 160., 256., 64.], FULL_TINT);
                 }
                 if g.asks() {
@@ -693,7 +751,8 @@ impl Canvas {
         self.fill([236., 23., 40., 18.], EDGE);
         self.fill([237., 24., 38., 16.], EMPTY);
         self.big(pic::WIDE, 240., 24., &timer(f), FULL_TINT);
-        if f.mode == Mode::Arcade && g.blink() && !f.paused && !g.asks() {
+        let ready = matches!(f.phase, Phase::Ready(_));
+        if f.mode == Mode::Arcade && g.blink() && !f.paused && !g.asks() && !ready {
             self.piece(pic::PLAIN, [0., 120., 152., 8.], [296., 14., 152., 8.], FULL_TINT);
         }
         if f.mode != Mode::Practice {
@@ -941,6 +1000,12 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>, wir
                     s.tags(c, &g.party, f, &shown, [w, h]);
                 }
                 s.hud(g, f);
+                // The last boss takes all with it into the light.
+                if let (Phase::Result(n @ 711..), Some(_)) = (f.phase, f.farewell()) {
+                    let light = ((n - 711) * 4).min(255) as u8;
+                    let at = s.spot(s.whole());
+                    s.list.push(Draw::Light { texture: pic::WHITE, at, from: [0., 0., 1., 1.], tint: [light; 3] });
+                }
             }
         }
         Page::Arena => {
@@ -960,9 +1025,8 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>, wir
                 if g.paused { "Play" } else { "Pause" }
             ));
         }
-        Page::Clear => {
-            s.header("ARCADE CLEAR", format!("{}    10 / 10", NAMES[g.picks[0].id]));
-            s.footer(format!("SCORE   {:07}         START / Enter   Return to title", g.arcade_score));
+        Page::Ending => {
+            s.ending(g);
         }
     }
     s.list

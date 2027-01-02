@@ -12,6 +12,8 @@ use ok_zero_divide_converter::{
 
 /// Where ZERO.EXE keeps the map's frames, its sky and the face of XTAL.
 const MAP: [usize; 3] = [0xa89b0, 0xa9458, 0xac318];
+/// The shapes its face takes when it speaks: how far to move each corner.
+const SHAPES: [usize; 6] = [0xae28c, 0xae3a8, 0xae564, 0xae6f8, 0xae880, 0xae900];
 /// A page of the effects' picture is one sheet in one palette.
 const PAGE: usize = 256;
 const ACROSS: usize = 4;
@@ -134,6 +136,7 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
     let units: Vec<u8> = units.iter().skip(64 * PAGE).take(64 * PAGE).flat_map(|&k| [k, 0, 0, 255]).collect();
     to.write("images/units.png", &png(PAGE, 64, &units)?)?;
 
+    march(&game.read("SYS/XTALED.DAT")?, to).context("the last picture")?;
     let exe = game.read("ZERO.EXE")?;
     let at = |i: usize| exe.get(MAP[i]..).context("the map is missing");
     for (i, name) in ["map_frames", "map_sky"].into_iter().enumerate() {
@@ -141,7 +144,49 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
         t.clut.as_mut().context("the map has no colours")?.colours.truncate(16);
         to.write(&format!("images/{name}.png"), &png(t.width(), t.height, &t.pictures()[0])?)?;
     }
-    solid("map_face", &lz(at(2)?)?, to)
+    let face = lz(at(2)?)?;
+    solid("map_face", &face, to)?;
+    for (i, start) in SHAPES.into_iter().enumerate() {
+        let shape = reshape(&face, &lz(exe.get(start..).context("a shape is missing")?)?).context("a shape")?;
+        solid(&format!("map_face_{i}"), &shape, to)?;
+    }
+    Ok(())
+}
+/// Moves the corners of a model, 8 bytes each: `by` starts with a count of 1, a zero, the first corner and how many.
+fn reshape(tmd: &[u8], by: &[u8]) -> Result<Vec<u8>> {
+    let word = |b: &[u8], at: usize| -> Result<usize> {
+        Ok(u32::from_le_bytes(*b.get(at..).and_then(|b| b.first_chunk()).context("cut short")?) as usize)
+    };
+    let mut out = tmd.to_vec();
+    let (first, count) = (word(by, 8)?, word(by, 12)?);
+    ensure!(first + count <= word(tmd, 16)?, "more corners than the model has");
+    let corners = out.get_mut(12 + word(tmd, 12)? + first * 8..).context("no corners")?;
+    for (to, by) in corners
+        .as_chunks_mut::<8>()
+        .0
+        .iter_mut()
+        .zip(by.get(16..16 + count * 8).context("cut short")?.as_chunks::<8>().0)
+    {
+        for (to, by) in to.as_chunks_mut::<2>().0.iter_mut().zip(by.as_chunks::<2>().0) {
+            *to = i16::from_le_bytes(*to).wrapping_add(i16::from_le_bytes(*by)).to_le_bytes();
+        }
+    }
+    Ok(out)
+}
+/// The fighters behind the credits of the last ending: 16 strips, 32 wide, in the colours of the flash beside them.
+fn march(file: &[u8], to: &dyn Vfs) -> Result<()> {
+    let file = Table::parse(Table::parse(file)?.get(4)?)?;
+    let colours = Tim::packed(file.get(0)?)?.clut.context("no colours")?.colours;
+    let strips = (2..18).map(|n| lz(file.get(n)?)).collect::<Result<Vec<_>>>()?;
+    let mut out = Vec::with_capacity(512 * 256 * 4);
+    for y in 0..256 {
+        for strip in &strips {
+            for &i in strip.get(y * 32..y * 32 + 32).context("a strip is cut short")? {
+                out.extend(colour(*colours.get(usize::from(i)).context("a colour is missing")?));
+            }
+        }
+    }
+    to.write("images/march.png", &png(512, 256, &out)?)
 }
 /// A model without textures.
 fn solid(name: &str, tmd: &[u8], to: &dyn Vfs) -> Result<()> {

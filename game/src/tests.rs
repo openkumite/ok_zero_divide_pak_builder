@@ -694,19 +694,20 @@ fn every_costume_motion_and_stage() -> Result<()> {
     assert_eq!((f.goal, f.limit, f.skill), (3, 75 * 60, 8));
     g.options = settings::Settings::default();
     // The arcade goes through the tower, a level at a time, and meets everyone but the secret one.
+    // Only who never lost a round meets the last.
     for hero in 0..COUNT {
         g.choose(0);
         g.picks[0].id = hero;
         g.tick(&key(Key::Start));
         wait(&mut g, CHOSEN + 1);
         let mut seen = [false; COUNT];
-        seen[hero] = true;
-        for n in 0..ROOMS {
+        let lost = hero % 2;
+        for n in 0..ROOMS - lost {
             assert_eq!(g.page, Page::Briefing);
             let (level, first, end) = floor(g.beaten);
             g.tick(&key(Key::Right));
             assert!((first..end).contains(&g.room) && g.beaten >> g.room & 1 == 0);
-            assert_eq!(level, [0, 0, 0, 1, 1, 1, 1, 2, 3][n]);
+            assert_eq!(level, [0, 0, 0, 1, 1, 1, 1, 2, 3, 4][n]);
             g.draw(size)?;
             g.tick(&key(Key::Start));
             wait(&mut g, 17);
@@ -719,10 +720,18 @@ fn every_costume_motion_and_stage() -> Result<()> {
             assert_eq!(fight.score[0], n as u32 * 1234);
             fight.score[0] += 1234;
             fight.wins = vec![2, 0];
-            fight.phase = Phase::Result(fight::OVER);
+            fight.phase = Phase::Result(fight.end());
+            g.tally[1] = lost as u32;
             g.tick(&Input::default());
         }
-        assert_eq!(g.page, Page::Clear);
+        assert_eq!((g.page, g.ending()), (Page::Ending, 1 - lost));
+        for at in [0, 200, 1700, 5000, 9990, 10100, 10300] {
+            g.clock = at;
+            g.draw(size)?;
+        }
+        g.clock = ending::span(g.ending())[2];
+        g.tick(&Input::default());
+        assert_eq!(g.page, Page::Title);
     }
     // A lost one is asked, and can go on.
     g.choose(0);
