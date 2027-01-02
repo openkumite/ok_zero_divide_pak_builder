@@ -1268,15 +1268,24 @@ fn a_kept_round_plays_the_same_again() -> Result<()> {
     }
     // The original's secret: all shoulders and down held at the choice, and the computer plays both.
     let all = button::SHOULDERS.iter().fold(button::DOWN, |a, b| a | b);
+    g.shelf.keep = false;
     for (held, watch) in [(button::DOWN, false), (all, true)] {
         g.go(Page::Title);
         (g.front, g.opening) = (1, ui::OPENING);
         g.tick(&Input { pads: [held, 0, 0, 0], ..key(Key::Start) });
         assert_eq!((g.page, g.watch), (Page::Duel, watch));
         g.start(Mode::Versus);
+        // In the second round too.
+        for _ in 0..9000 {
+            g.battle(&Input::default());
+            if g.game.as_ref().unwrap().round == 2 {
+                break;
+            }
+        }
         for _ in 0..900 {
             g.battle(&Input::default());
         }
+        assert_eq!(g.game.as_ref().unwrap().round, 2);
         let moved = g.game.as_ref().unwrap().players.iter().any(|p| p.hp < player::FULL);
         assert_eq!(moved, watch, "the computer fights only when asked");
     }

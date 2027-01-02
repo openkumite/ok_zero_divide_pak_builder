@@ -1192,6 +1192,7 @@ impl Fight {
         next.dummy = self.dummy;
         next.boss = self.boss;
         next.seat = self.seat;
+        next.watch = self.watch;
         if next_round {
             next.wins = self.wins.clone();
             next.score = self.score;
