@@ -81,7 +81,20 @@ impl Clip {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Layer {
+    Whole,
+    /// What is under the units.
+    Bare,
+    /// A unit in the air.
+    Loose,
+}
+
 struct Part {
+    layer: Layer,
+    seen: bool,
+    /// Seen through.
+    clear: bool,
     mesh: u32,
     node: usize,
     points: Vec<Vertex>,
@@ -189,12 +202,110 @@ impl Bones {
     }
 }
 
+/// Lights that run along a line: each colour of the picture is one of them, and only one is lit.
+struct Running {
+    material: u32,
+    picture: image::RgbaImage,
+    order: &'static [[u8; 3]],
+    color: [u8; 3],
+    /// Ticks for each.
+    pace: u32,
+    lit: usize,
+    /// What wears the picture: a mesh keeps the one it was made with, so it is made again.
+    meshes: Vec<(u32, Surface, Vec<Vertex>, Vec<u32>)>,
+}
+const WIRES: [[u8; 3]; 15] = [
+    [255, 255, 255],
+    [0, 0, 255],
+    [0, 255, 0],
+    [0, 255, 255],
+    [255, 0, 0],
+    [255, 0, 255],
+    [255, 255, 0],
+    [0, 255, 0],
+    [247, 247, 247],
+    [0, 0, 247],
+    [0, 247, 0],
+    [0, 247, 247],
+    [247, 0, 0],
+    [247, 0, 247],
+    [247, 247, 0],
+];
+const BOLTS: [[u8; 3]; 15] = [
+    [255, 0, 0],
+    [0, 0, 255],
+    [247, 255, 0],
+    [0, 255, 0],
+    [255, 0, 255],
+    [0, 255, 255],
+    [255, 132, 0],
+    [0, 132, 255],
+    [132, 255, 0],
+    [132, 0, 255],
+    [255, 0, 132],
+    [0, 255, 132],
+    [82, 82, 82],
+    [198, 198, 198],
+    [255, 255, 255],
+];
+fn running(file: &str, name: &str, material: u32, picture: &image::RgbaImage) -> Option<Running> {
+    let (order, color, pace) = if file.ends_with("arena_04.glb") && name.ends_with("clut79c0") {
+        (&WIRES, [176, 84, 24], 6)
+    } else if file.ends_with("arena_08.glb") && name.ends_with("clut7a03") {
+        (&BOLTS, [206, 226, 255], 2)
+    } else if file.ends_with("arena_01.glb") && name.ends_with("clut7980") {
+        return Some(Running {
+            material,
+            picture: picture.clone(),
+            order: &[],
+            color: [0; 3],
+            pace: 1,
+            lit: 0,
+            meshes: vec![],
+        });
+    } else {
+        return None;
+    };
+    Some(Running { material, picture: picture.clone(), order, color, pace, lit: usize::MAX, meshes: vec![] })
+}
+
+/// The colors of the lamps in the first arena's floor, and what they are at night, when the rest goes dark.
+const LAMPS: [([u8; 3], [u8; 3]); 4] = [
+    ([132, 140, 140], [225, 240, 240]),
+    ([132, 140, 148], [205, 228, 228]),
+    ([132, 148, 132], [165, 195, 195]),
+    ([123, 140, 148], [120, 145, 148]),
+];
+
+/// What happened to a body.
+pub struct Look {
+    /// The broken units, a bit for each part of the body.
+    pub broken: u16,
+    /// What is left of each piece of the body, from 1 to 0.
+    pub size: f32,
+    /// A part that flies off and where.
+    pub loose: Option<(usize, Mat4)>,
+}
+impl Look {
+    pub const WHOLE: Self = Self { broken: 0, size: 1., loose: None };
+}
+
 pub struct Model {
     pub file: String,
     pub bones: Bones,
     pub standing_height: f32,
     portrait: bool,
-    zones: Vec<usize>,
+    /// Of each joint the part of the body, and the middle of its piece.
+    units: Vec<usize>,
+    middles: Vec<Vec3>,
+    /// The stance's bones, for what is no longer on the body.
+    stance: Vec<Mat4>,
+    /// There is something under the units.
+    bare: bool,
+    running: Vec<Running>,
+    night: i32,
+    /// Behind everything of an arena.
+    pub sky: [u8; 3],
     materials: Vec<u32>,
     parts: Vec<Part>,
 }
@@ -323,67 +434,221 @@ impl Model {
             bones: Bones::read(&glb, actor)?,
             standing_height: 0.,
             portrait: actor && !skinned,
-            zones: vec![],
+            units: vec![],
+            middles: vec![],
+            stance: vec![],
+            bare: false,
+            running: vec![],
+            night: -1,
+            sky: [0; 3],
             materials: vec![],
             parts: vec![],
         };
         let base = slot * 128;
-        ensure!(glb.images().len() < 127 && glb.nodes().len() <= 128, "Oversize model");
+        ensure!(glb.nodes().len() <= 128, "Oversize model");
         ensure!(scene::material(base, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
         model.materials.push(base);
-        for (i, png) in pictures(&glb)?.into_iter().enumerate() {
-            let id = base + 1 + i as u32;
-            ensure!(scene::material(id, [png.width(), png.height()], Filter::Sharp, &png), "Texture rejected");
-            model.materials.push(id);
-        }
-        for Piece { node, picture, points, indices, joints, morphs, .. } in pieces(&glb, actor)? {
-            ensure!(model.parts.len() < 128, "Too many primitives");
-            let id = base + model.parts.len() as u32;
-            let surface = if actor { Surface::Actor } else { Surface::Scenery };
-            let material = model.materials[picture.map_or(0, |n| n + 1)];
-            ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
-            model.parts.push(Part { mesh: id, node, posed: points.clone(), points, joints, morphs });
-        }
-        ensure!(!model.parts.is_empty(), "Empty model");
+        model.add(&glb, slot, Layer::Whole)?;
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
-        model.zones.resize(model.bones.skin.len(), 0);
         model.pose(Mat4::IDENTITY, skinned.then_some(0), 0.)?;
         if skinned {
             let top = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(0., f32::max);
             model.standing_height = top.max(2.2);
-            // Partition rigid joints in neutral stance. Damage stays on that
-            // joint as it moves, even on the non-humanoid rigs.
-            let mut heights = vec![(0f32, 0u32); model.bones.skin.len()];
-            for part in &model.parts {
-                for (&joint, v) in part.joints.iter().zip(&part.posed) {
-                    heights[joint].0 += v.pos[1];
-                    heights[joint].1 += 1;
-                }
-            }
-            model.zones = heights
-                .into_iter()
-                .map(|(sum, n)| {
-                    let h = sum / n.max(1) as f32;
-                    if h > 0.68 * top {
-                        0
-                    } else if h > 0.33 * top {
-                        1
-                    } else {
-                        2
-                    }
-                })
-                .collect();
         }
         Ok(model)
     }
+    /// The body under the units, and the units that can fly off. `units` tells each joint's part of the body.
+    pub fn arm(&mut self, bare: &str, slot: u32, units: &[usize]) -> Result<()> {
+        if !self.units.is_empty() {
+            return Ok(());
+        }
+        ensure!(units.len() == self.bones.skin.len(), "Wrong parts");
+        self.units = units.to_vec();
+        let world = self.bones.world(Mat4::IDENTITY, &self.bones.blend(Some(0), 0., None)?.0);
+        self.stance = self.bones.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
+        let mut sums = vec![(Vec3::ZERO, 0f32); units.len()];
+        for part in &self.parts {
+            for (&joint, v) in part.joints.iter().zip(&part.points) {
+                sums[joint].0 += Vec3::from(v.pos);
+                sums[joint].1 += 1.;
+            }
+        }
+        self.middles = sums.into_iter().map(|(sum, n)| sum / n.max(1.)).collect();
+        let whole = open(&crate::read(&self.file)?)?;
+        self.add(&whole, slot, Layer::Loose)?;
+        let bare = open(&crate::read(bare)?)?;
+        // IO and others have nothing under their units.
+        if bare.skins().next().is_some_and(|s| s.joints().len() == units.len()) {
+            self.add(&bare, slot, Layer::Bare)?;
+            self.bare = true;
+        }
+        Ok(())
+    }
+    fn add(&mut self, glb: &gltf::Gltf, slot: u32, layer: Layer) -> Result<()> {
+        let (model, base, actor) = (self, slot * 128, slot != 0);
+        // The loose units share the pictures of the whole body, which came first.
+        let shared = layer == Layer::Loose;
+        let first = if shared { 1 } else { model.materials.len() };
+        ensure!(first + glb.images().len() <= 128, "Oversize model");
+        let mut all = if shared { vec![] } else { pictures(glb)? };
+        let count = all.len();
+        if !actor {
+            // Half of an arena's picture can be glass: then its dots come apart, the solid ones and the clear ones.
+            for i in 0..count {
+                let mut clear = all[i].clone();
+                clear.pixels_mut().for_each(|p| p[3] = if p[3] == 128 { 255 } else { 0 });
+                all[i].pixels_mut().filter(|p| p[3] == 128).for_each(|p| p[3] = 0);
+                all.push(clear);
+            }
+        }
+        for (i, png) in all.into_iter().enumerate() {
+            let id = base + model.materials.len() as u32;
+            ensure!(scene::material(id, [png.width(), png.height()], Filter::Sharp, &png), "Texture rejected");
+            model.materials.push(id);
+            let users = glb.materials().filter(|m| {
+                let t = m.pbr_metallic_roughness().base_color_texture();
+                t.is_some_and(|t| t.texture().source().index() == i % count)
+            });
+            let users: Vec<_> = users.collect();
+            if !actor && i < count && users.iter().any(|m| m.name() == Some("sky")) {
+                // Above its picture the sky goes on in the same colour.
+                let top = png.get_pixel(0, 0);
+                model.sky = if top[3] == 255 { [top[0], top[1], top[2]] } else { [0; 3] };
+            }
+            if !actor {
+                let found = users.iter().find_map(|m| running(&model.file, m.name()?, id, &png));
+                model.running.extend(found);
+            }
+        }
+        for Piece { node, picture, clear, mut points, indices, joints, morphs } in pieces(glb, actor)? {
+            let clear = clear && !actor;
+            for glass in if clear { &[false, true][..] } else { &[false] } {
+                // A plain colour is clear as a whole.
+                if clear && picture.is_none() && !glass {
+                    continue;
+                }
+                if *glass {
+                    for v in &mut points {
+                        v.color[3] = 0.5;
+                        v.material = [1.; 4];
+                    }
+                }
+                ensure!(model.parts.len() < 128, "Too many primitives");
+                let id = base + model.parts.len() as u32;
+                let surface = match (actor, glass) {
+                    (true, _) => Surface::Actor,
+                    (_, true) => Surface::Translucent,
+                    _ => Surface::Scenery,
+                };
+                let skip = if *glass { count } else { 0 };
+                let material = model.materials[picture.map_or(0, |n| n + first + skip)];
+                ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
+                if let Some(r) = model.running.iter_mut().find(|r| r.material == material) {
+                    r.meshes.push((id, surface, points.clone(), indices.clone()));
+                }
+                model.parts.push(Part {
+                    layer,
+                    seen: layer == Layer::Whole,
+                    clear: *glass,
+                    mesh: id,
+                    node,
+                    posed: points.clone(),
+                    points: points.clone(),
+                    joints: joints.clone(),
+                    morphs: morphs.clone(),
+                });
+            }
+        }
+        ensure!(!model.parts.is_empty(), "Empty model");
+        Ok(())
+    }
 
-    pub fn meshes(&self) -> impl Iterator<Item = u32> + '_ {
-        self.parts.iter().map(|p| p.mesh)
+    /// Those that cover, or the clear ones.
+    pub fn meshes(&self, clear: bool) -> impl Iterator<Item = u32> + '_ {
+        self.parts.iter().filter(move |p| p.seen && p.clear == clear).map(|p| p.mesh)
+    }
+    /// The first arena's light from the sunset (0) to dusk (1) and night (2), as its nodes take it.
+    pub fn dusk(&mut self, night: f32) -> Result<()> {
+        let now = (night * 64.) as i32;
+        if std::mem::replace(&mut self.night, now) == now {
+            return Ok(());
+        }
+        let n = now as f32 / 64.;
+        let mix = |keys: [[f32; 3]; 3]| {
+            let (from, t) = if n > 1. { (1, n - 1.) } else { (0, n) };
+            Vec3::from(keys[from]).lerp(keys[from + 1].into(), t)
+        };
+        let floor = mix([[0.97, 0.68, 0.72], [0.71, 0.69, 0.68], [1.; 3]]);
+        let sky = mix([[1.; 3], [0.55, 0.57, 0.62], [0.07, 0.13, 0.22]]);
+        // The walls: from above, from the ring, from anywhere.
+        let above = mix([[1.2, 1.1, 1.08], [0.9, 0.88, 0.86], [0.2; 3]]);
+        let ring = Vec3::splat(0.25 + 1.75 * n.min(1.).powi(2));
+        let all = mix([[0.5, 0.45, 0.44], [0.4; 3], [0.28; 3]]);
+        for p in &mut self.parts {
+            for (v, base) in p.posed.iter_mut().zip(&p.points) {
+                let light = match p.node {
+                    0 => floor,
+                    // (the posts stand too far out for the lamps)
+                    3 => all * 1.3,
+                    4 => sky,
+                    _ => {
+                        let normal = Vec3::from_slice(&v.normal[..3]);
+                        let inward = -Vec3::new(v.pos[0], 0., v.pos[2]).normalize_or_zero();
+                        all + above * normal.y.max(0.) + ring * normal.dot(inward).max(0.)
+                    }
+                };
+                for k in 0..3 {
+                    v.color[k] = base.color[k] * light[k];
+                }
+            }
+            ensure!(scene::mesh_move(p.mesh, &p.posed), "Cannot light {}", self.file);
+        }
+        // The lamps are colors of the floor's picture.
+        let Some(r) = self.running.iter().find(|r| r.order.is_empty()) else { return Ok(()) };
+        let mut im = r.picture.clone();
+        if n > 1. {
+            for p in im.pixels_mut() {
+                let lamp = LAMPS.iter().find(|l| l.0 == p.0[..3]);
+                let [r, g, b, a] = p.0;
+                let dark = [f32::from(r) * 0.5, f32::from(g) * 0.52, f32::from(b) * 0.56].map(|c| c as u8);
+                let [r, g, b] = lamp.map_or(dark, |l| l.1);
+                *p = image::Rgba([r, g, b, a]);
+            }
+        }
+        ensure!(scene::material(r.material, im.dimensions().into(), Filter::Sharp, &im), "Texture rejected");
+        for (id, surface, ..) in &r.meshes {
+            let Some(p) = self.parts.iter().find(|p| p.mesh == *id) else { continue };
+            let indices = &r.meshes.iter().find(|m| m.0 == *id).context("No mesh")?.3;
+            ensure!(scene::mesh(*id, r.material, *surface, true, &p.posed, indices), "Mesh rejected");
+        }
+        Ok(())
+    }
+    /// The running lights of an arena.
+    pub fn run(&mut self, clock: u32) -> Result<()> {
+        for r in self.running.iter_mut().filter(|r| !r.order.is_empty()) {
+            let lit = (clock / r.pace) as usize % r.order.len();
+            if std::mem::replace(&mut r.lit, lit) == lit {
+                continue;
+            }
+            let mut im = r.picture.clone();
+            for p in im.pixels_mut().filter(|p| p[3] != 0) {
+                *p = image::Rgba(if p.0[..3] == r.order[lit] {
+                    [r.color[0], r.color[1], r.color[2], 255]
+                } else {
+                    [0; 4]
+                });
+            }
+            ensure!(scene::material(r.material, im.dimensions().into(), Filter::Sharp, &im), "Texture rejected");
+            for (id, surface, points, indices) in &r.meshes {
+                ensure!(scene::mesh(*id, r.material, *surface, true, points, indices), "Mesh rejected");
+            }
+        }
+        Ok(())
     }
 
     pub fn pose(&mut self, placement: Mat4, motion: Option<usize>, time: f32) -> Result<()> {
         let pose = self.bones.blend(motion, time, None)?;
-        self.put(placement, pose, [crate::player::ARMOR; 3])
+        self.put(placement, pose, &Look::WHOLE)
     }
     /// A fighter's motion and the one before it, by their numbers.
     pub fn play(
@@ -392,35 +657,57 @@ impl Model {
         slot: u16,
         time: f32,
         previous: Option<crate::player::Before>,
-        armor: [u8; 3],
+        look: &Look,
     ) -> Result<()> {
         let pose = self.bones.play(slot, time, previous).with_context(|| self.file.clone())?;
-        self.put(placement, pose, armor)
+        self.put(placement, pose, look)
     }
-    pub fn throw(&mut self, placement: Mat4, poses: [&[[i16; 7]]; 2], mix: f32, armor: [u8; 3]) -> Result<()> {
+    pub fn throw(&mut self, placement: Mat4, poses: [&[[i16; 7]]; 2], mix: f32, look: &Look) -> Result<()> {
         let pose = self.bones.throw(poses, mix);
-        self.put(placement, pose, armor)
+        self.put(placement, pose, look)
     }
-    fn put(&mut self, placement: Mat4, (local, weights): Pose, armor: [u8; 3]) -> Result<()> {
+    fn put(&mut self, placement: Mat4, (local, weights): Pose, look: &Look) -> Result<()> {
         let world = self.bones.world(placement, &local);
         let skin: Vec<_> = self.bones.skin.iter().map(|(i, bind)| world[*i] * *bind).collect();
+        // A unit turns in the air around its middle.
+        let middle = look.loose.map(|(unit, place)| {
+            let of = self.units.iter().zip(&self.middles).zip(&self.stance).filter(|((u, _), _)| **u == unit);
+            let (sum, n) = of.fold((Vec3::ZERO, 0f32), |(s, n), ((_, m), to)| (s + to.transform_point3(*m), n + 1.));
+            (unit, place * Mat4::from_translation(-sum / n.max(1.)))
+        });
         for p in &mut self.parts {
+            p.seen = match p.layer {
+                Layer::Whole => true,
+                Layer::Bare => look.broken != 0,
+                Layer::Loose => look.loose.is_some(),
+            };
+            if !p.seen {
+                continue;
+            }
             for (i, (v, out)) in p.points.iter().zip(&mut p.posed).enumerate() {
+                let mut pos = Vec3::from(v.pos);
                 let transform = if skin.is_empty() {
                     world[p.node]
                 } else {
                     let joint = p.joints[i];
-                    let integrity = armor[self.zones[joint]];
-                    let exposure = if integrity == 0 {
-                        0.43
-                    } else {
-                        0.8 + 0.2 * f32::from(integrity) / f32::from(crate::player::ARMOR)
-                    };
-                    out.material[0] = if integrity == 0 { 0.02 } else { v.material[0] };
-                    out.material[3] = exposure;
-                    skin[joint]
+                    let mut transform = skin[joint];
+                    if let Some(&unit) = self.units.get(joint) {
+                        let broken = look.broken >> unit & 1 != 0;
+                        let mut size = look.size;
+                        match (p.layer, middle) {
+                            (Layer::Loose, Some((loose, place))) => {
+                                size = f32::from(u8::from(unit == loose));
+                                transform = place * self.stance[joint];
+                            }
+                            (Layer::Bare, _) if !broken => size = 0.,
+                            (Layer::Whole, _) if broken && self.bare => size = 0.,
+                            _ => {}
+                        }
+                        // What is not seen has no size.
+                        pos = self.middles[joint] + (pos - self.middles[joint]) * size;
+                    }
+                    transform
                 };
-                let mut pos = Vec3::from(v.pos);
                 for (m, &w) in p.morphs.iter().zip(&weights[p.node]) {
                     pos += m[i] * w;
                 }

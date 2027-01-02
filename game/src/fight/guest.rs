@@ -43,6 +43,7 @@ struct Data {
     /// What a body lacks that others have, about its first bone.
     more: [&'static [(Joint, [f32; 3])]; 2],
     like: Like,
+    sounds: effects::Sounds,
     /// The head and all that is on it.
     head: Vec<usize>,
 }
@@ -118,11 +119,24 @@ fn flat(v: Vec2) -> Vec3 {
 fn points(health: i32) -> i32 {
     if health > 0 { health * FULL / 10000 } else { -1 }
 }
-fn effect((n, volume): (u8, f32)) -> Call {
-    (format!("sounds/effect_{n:02}.flac"), volume)
+/// The part of a body that stands for a height: the head, the chest and the hips.
+fn part(row: usize) -> usize {
+    [2, 4, 3][row.min(2)]
+}
+/// The sound of a blow.
+fn struck(blocked: bool, heavy: bool, low: bool) -> u8 {
+    match (blocked, heavy) {
+        (true, _) => effects::GUARDED,
+        (_, true) => effects::FELLED,
+        _ if low => effects::LOW,
+        _ => effects::HIT,
+    }
 }
 
 impl Guest {
+    fn sound(&mut self, id: u8) {
+        self.calls.extend(self.data.sounds.of(id).map(|(file, volume, _)| (file, volume)));
+    }
     /// `read` gives a file of the pack. `id` is one of [`COUNT`], `costume` 0 or 1.
     pub fn load(id: usize, costume: usize, read: &dyn Fn(&str) -> Result<Vec<u8>>) -> Result<Self> {
         ensure!(id < COUNT && costume < 2, "No such fighter");
@@ -146,6 +160,7 @@ impl Guest {
         let data = Data {
             rigs: [rig(id, &bones[0]), rig(0, &bones[1])],
             more: [joints(id).1, joints(0).1],
+            sounds: effects::Sounds::parse(&read("rules/sounds.bin")?),
             like: Like { blows: [blow(0x400)?, blow(0x800)?] },
             head: (0..bones[0].parents.len()).filter(|n| under(*n)).collect(),
             bones,
@@ -187,7 +202,7 @@ impl Guest {
     }
     /// Whose armour is gone: above, in the middle and below.
     pub fn broken(&self) -> [bool; 3] {
-        self.me().armor.map(|a| a == 0)
+        [0, 1, 2].map(|row| self.me().armor[part(row)] == 0)
     }
     fn me(&self) -> &Player {
         &self.fight.players[0]
@@ -271,7 +286,7 @@ impl Guest {
     }
     pub fn reset(&mut self, at: Vec3, other: Vec3) {
         self.health = 10000;
-        self.fight.players.iter_mut().for_each(|p| p.armor = [ARMOR; 3]);
+        self.fight.players.iter_mut().for_each(|p| p.armor = [ARMOR; PARTS]);
         self.pose(at, other - at);
     }
 
@@ -346,7 +361,10 @@ impl Guest {
         &self.calls
     }
     fn hear(&mut self) {
-        self.calls.extend(self.fight.heard.drain(..).map(|n| effect((n, 0.4))));
+        let sounds = &self.data.sounds;
+        let heard = self.fight.heard.drain(..).filter_map(|n| sounds.of(n));
+        // shortcut: the disc's pitch is lost, until a call can carry a speed
+        self.calls.extend(heard.map(|(file, volume, _)| (file, volume)));
     }
 
     /// The other one's place, and about what they do.
@@ -498,8 +516,9 @@ impl Guest {
             (false, true) => 3,
             _ => 0,
         };
-        let plate = u8::try_from(i32::from(foe.armor[row.min(2)]) - 2 * blow.life).unwrap_or(0);
-        let life = blow.life + blow.life * bonus / 8 + blow.life / PLATES[usize::from(plate >> 4)];
+        let life = blow.life + blow.life * bonus / 8;
+        let plate = worn(foe.armor[part(row)], life);
+        let life = life + life / PLATES[usize::from(plate >> 4)];
         [life, blow.balance + blow.balance * bonus * 3 / 16]
     }
     /// How far a reaction carries, how fast in the first of its steps, and how long it is.
@@ -619,11 +638,11 @@ impl Guest {
         f.impact = Some(Impact { point: h.point - Vec3::Y * self.floor, blocked: h.blocked, heavy, age: 0 });
         if !h.blocked {
             let foe = &mut f.players[1];
-            let plate = &mut foe.armor[row.min(2)];
-            *plate = u8::try_from(i32::from(*plate) - 2 * blow.life).unwrap_or(0);
+            let plate = &mut foe.armor[part(row)];
+            *plate = worn(*plate, if h.counter { blow.life * 3 / 2 } else { blow.life });
             foe.balance = if heavy { FULL } else { foe.balance - taken[1] };
         }
-        self.calls.push(effect(struck(h.blocked, heavy, f.ticks)));
+        self.sound(struck(h.blocked, heavy, row == 2));
     }
 
     pub fn hit(&mut self, h: &Met, source: &View) {
@@ -642,8 +661,8 @@ impl Guest {
         if !h.blocked {
             self.health = (self.health - h.attack.damage).max(0);
             p.hp = points(self.health);
-            let plate = &mut p.armor[row.min(2)];
-            *plate = u8::try_from(i32::from(*plate) - 2 * own).unwrap_or(0);
+            let plate = &mut p.armor[part(row)];
+            *plate = worn(*plate, own);
         }
         self.wants = None;
         let toward = heading(flat_of(source.position) - p.pos);
@@ -731,9 +750,8 @@ impl Guest {
         self.age();
         let f = &mut self.fight;
         if !f.ticks.is_multiple_of(2) {
-            let mut hurt = false;
             if let Some(h) = f.holds[0] {
-                hurt = f.holding(h) == Event::Hit;
+                f.holding(h);
             } else {
                 for i in 0..2 {
                     f.pads[i].insert(0, 0);
@@ -741,14 +759,10 @@ impl Guest {
                     f.ring().step(i);
                     if let Some(damage) = f.players[i].landed.take() {
                         f.hurt(0, 1, damage);
-                        hurt = true;
                     }
                 }
             }
             f.hear(0);
-            if hurt {
-                self.calls.push(effect(struck(false, true, f.ticks)));
-            }
         }
         self.hear();
         self.settle(None);

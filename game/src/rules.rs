@@ -172,6 +172,9 @@ pub struct Rules {
     moves: Vec<Option<Move>>,
     clips: Vec<Option<Clip>>,
     pub radii: Vec<i16>,
+    /// The part of the body each volume, and each joint of the model, belongs to: 2 to 15.
+    pub parts: Vec<usize>,
+    pub joints: Vec<usize>,
     volumes: Vec<i16>,
     strikes: Vec<Option<Strike>>,
 }
@@ -181,7 +184,7 @@ impl Reader {
     fn open(data: &[u8]) -> Result<Self> {
         let words: Vec<_> = data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
         let mut r = Self(words.into_iter());
-        ensure!(r.next()? == 1, "The fighting rules are another version's: build the pak again");
+        ensure!(r.next()? == 2, "The fighting rules are another version's: build the pak again");
         Ok(r)
     }
     fn next(&mut self) -> Result<i16> {
@@ -246,6 +249,11 @@ impl Rules {
         }
         let n = r.count()?;
         let radii = r.many(n)?;
+        let part =
+            |p: i16| usize::try_from(p).ok().filter(|p| (2..16).contains(p)).context("An unknown part of a body");
+        let parts = r.many(n)?.into_iter().map(part).collect::<Result<_>>()?;
+        let n_joints = r.count()?;
+        let joints = r.many(n_joints)?.into_iter().map(part).collect::<Result<_>>()?;
         let (mut clips, mut volumes) = (Vec::new(), Vec::new());
         while let Ok(slot) = r.next() {
             clips.push(if slot < 0 {
@@ -259,7 +267,7 @@ impl Rules {
                 Some(Clip { slot: slot as u16, ticks: ticks as u16, turn, root, rooted, at })
             });
         }
-        let mut rules = Self { commands, moves, clips, radii, volumes, strikes: vec![] };
+        let mut rules = Self { commands, moves, clips, radii, parts, joints, volumes, strikes: vec![] };
         for m in rules.moves.iter().flatten() {
             ensure!(rules.clips.get(m.clip()).is_some_and(Option::is_some), "A move has no motion {}", m.clip());
         }

@@ -1,5 +1,6 @@
 //! The native CLI and OpenKumite's WASI builder share one conversion.
 mod rules;
+mod screens;
 
 use anyhow::{Result, ensure};
 use ok_converter_common::{disc::Disc, io::DiscFile};
@@ -13,7 +14,7 @@ pub const GAME: Game = Game {
     id: pack::KIND,
     name: "Zero Divide",
     version: env!("CARGO_PKG_VERSION"),
-    data: 1,
+    data: 2,
     stage: Some("ALPHA"),
     inputs: &[Input {
         id: pack::KIND,
@@ -75,5 +76,6 @@ pub fn convert(disc: &Disc, job: &Job, files: &dyn Vfs, music: bool) -> Result<(
         }
     }
     (job.log)("[zd] Reading the fighting rules");
-    rules::write(data, files)
+    rules::write(data, files)?;
+    screens::write(data, files)
 }

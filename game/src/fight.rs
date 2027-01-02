@@ -3,7 +3,8 @@
 //! hit every opponent they reach.
 use crate::{
     cpu::Cpu,
-    player::{ARMOR, EDGE, FULL, MOST, Player, Reaction, Ring, facing, heading},
+    effects::{self, Effects},
+    player::{ARMOR, EDGE, FULL, MOST, PARTS, Player, Reaction, Ring, facing, heading},
     rules::{Clip, Move, Rules, Throw, UNIT, pad},
 };
 use anyhow::{Result, ensure};
@@ -14,7 +15,17 @@ use std::{collections::VecDeque, sync::Arc};
 pub mod guest;
 
 pub const CLOCK: u16 = 60 * 60;
-const READY: u16 = 80;
+/// A dark second, GET SET, then GO.
+pub const READY: u16 = SET + 60;
+pub const SET: u16 = 80 + GO;
+pub const GO: u16 = 38;
+/// The ticks from the end of a round to the word over the winner, and to the next round.
+pub const WINNER: u16 = 290;
+pub const OVER: u16 = 345;
+/// When the beaten one starts to dissolve, and for how long.
+pub const GONE: [u16; 2] = [72, 90];
+/// Armour of a level below this is broken: the diagram shows it red.
+pub const BROKEN: u8 = 3 << 4;
 /// How far a fighter falls out of the ring, in units.
 const ABYSS: f32 = -6000.;
 /// The buttons of the pad: square guards, cross kicks, circle punches, triangle grabs.
@@ -32,16 +43,6 @@ pub enum Mode {
     Demo,
     /// Up to four, here or in a room.
     Party,
-}
-
-/// The effect of a blow and how loud: which of the list's six is for what is a guess by their weight.
-pub fn struck(blocked: bool, heavy: bool, ticks: u32) -> (u8, f32) {
-    let n = ticks as usize;
-    match (blocked, heavy) {
-        (true, _) => (17, 0.6),
-        (_, true) => ([1, 8][n % 2], 0.94),
-        _ => ([5, 0, 2, 4][n % 4], 0.79),
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -69,15 +70,6 @@ pub enum Response {
     Throw,
 }
 
-/// The effects of the disc's sound list, from the seventh of it on: what its moves name. The six before it are the
-/// blows' own.
-#[rustfmt::skip]
-const HEARD: [u8; 47] = [
-    6, 19, 20, 37, 38, 36, 34, 41, 42, 31, 43,
-    9, 10, 18, 44, 45, 46, 21, 22, 23, 24, 25, 26, 27, 28, 35, 32, 33, 30, 39, 40,
-    23, 23, 24, 24, 25, 25, 26, 26, 27, 27, 21, 21, 22, 22, 28, 28,
-];
-
 /// A throw under way: its step, and the steps the thrower takes to its place.
 #[derive(Clone, Copy)]
 pub struct Hold {
@@ -102,7 +94,7 @@ pub struct Shot {
     heading: i32,
     kind: usize,
     speed: f32,
-    age: u8,
+    pub age: u8,
 }
 
 /// Only the last two seconds of the round are kept. The replay reads
@@ -114,11 +106,13 @@ pub struct Snapshot {
     /// The throws, each at its thrower's place.
     pub holds: Vec<Option<Hold>>,
     pub shots: Vec<Option<Shot>>,
+    pub effects: Effects,
     /// From the player on the left of the screen to the other.
     pub axis: Vec2,
     /// How far the picture is from the last step to this one.
     pub mix: f32,
     pub ticks: u32,
+    pub phase: Phase,
 }
 
 #[derive(Clone)]
@@ -139,13 +133,25 @@ pub struct Fight {
     pub time: u16,
     pub limit: u16,
     pub goal: u8,
+    /// The ticks fought in this match, and what the winner needed for a new record.
+    pub clock: u32,
+    pub record: Option<u32>,
+    /// What the announcer says in this tick.
+    pub said: Option<u8>,
     pub armor: bool,
+    /// Broken units come off.
+    pub breaks: bool,
+    /// There is water on the floor.
+    pub wet: bool,
     pub camera: crate::settings::Camera,
     health: [u8; 2],
     pub paused: bool,
+    /// Ticks of the pause so far.
+    pub rest: u32,
     pub impact: Option<Impact>,
     pub holds: Vec<Option<Hold>>,
     pub shots: Vec<Option<Shot>>,
+    pub effects: Effects,
     pub round: u16,
     pub ticks: u32,
     pub feedback: Option<(usize, Response, i32, u8)>,
@@ -154,14 +160,14 @@ pub struct Fight {
     pub guide: bool,
     axis: Vec2,
     history: VecDeque<Snapshot>,
-    replay: Option<usize>,
+    pub replay: Option<usize>,
     pads: Vec<Vec<u16>>,
     latched: [u16; MOST],
     before: [u16; MOST],
     pub ring_out: bool,
     quiet: u16,
     pub seed: u32,
-    /// The effects of the moves in this tick.
+    /// The sounds of the blows and the moves in this tick, by their numbers on the disc.
     pub heard: Vec<u8>,
     cpu: [Cpu; MOST],
 }
@@ -222,6 +228,10 @@ fn contact(zone: i16, state: i16, away: bool, airborne: bool, flipped: bool) -> 
     }
 }
 
+/// What a blow leaves of a part's armour.
+fn worn(plate: u8, life: i32) -> u8 {
+    u8::try_from(i32::from(plate) - 2 * life).unwrap_or(0)
+}
 /// The distance the disc compares (0x800540cc).
 fn far(a: Vec3, b: Vec3) -> f32 {
     let d = (a - b).abs();
@@ -243,17 +253,17 @@ impl Body {
         });
         Self { volumes: volumes.collect() }
     }
-    /// What this body strikes the other with, on what and where; `None` for its state when both strike there.
-    fn strikes(&self, other: &Self) -> Option<(i16, i16, Vec3)> {
+    /// What this body strikes the other with, on what, where, and which volume of the other's.
+    fn strikes(&self, other: &Self) -> Option<(i16, i16, Vec3, usize)> {
         let mut both = None;
         for &(zone, at, r) in self.volumes.iter().filter(|v| v.0 >= 0) {
-            for &(state, there, size) in &other.volumes {
+            for (n, &(state, there, size)) in other.volumes.iter().enumerate() {
                 if far(at, there) <= r + size {
-                    let hit = (zone, state, (at + there) * 0.5 * UNIT);
+                    let hit = (zone, state, (at + there) * 0.5 * UNIT, n);
                     if state < 0 {
                         return Some(hit);
                     }
-                    both.get_or_insert((zone, 0x80, hit.2));
+                    both.get_or_insert((zone, 0x80, hit.2, n));
                 }
             }
         }
@@ -295,9 +305,9 @@ impl Fight {
         Ok(Self::with(mode, ids, teams, rules, throws))
     }
     fn with(mode: Mode, ids: &[usize], teams: bool, rules: Vec<Arc<Rules>>, throws: Vec<Vec<Arc<Vec<Throw>>>>) -> Self {
-        // The disc starts two 800 units apart.
+        // The disc starts two 640 units apart.
         let places: &[[f32; 2]] = match ids.len() {
-            2 => &[[-400., 0.], [400., 0.]],
+            2 => &[[-320., 0.], [320., 0.]],
             3 => &[[-560., 320.], [560., 320.], [0., -640.]],
             _ => &[[-520., 420.], [520., 420.], [-520., -420.], [520., -420.]],
         };
@@ -319,15 +329,22 @@ impl Fight {
             limit: CLOCK,
             goal: 2,
             armor: true,
+            breaks: false,
+            wet: false,
             camera: Default::default(),
             health: [100; 2],
             paused: false,
+            rest: 0,
             pads: vec![vec![0; 64]; n],
             latched: [0; MOST],
             before: [0; MOST],
             impact: None,
             holds: vec![None; n],
             shots: vec![None; n],
+            effects: Effects::default(),
+            clock: 0,
+            record: None,
+            said: None,
             feedback: None,
             round: 1,
             ticks: 0,
@@ -358,9 +375,11 @@ impl Fight {
             impact: self.impact,
             holds: self.holds.clone(),
             shots: self.shots.clone(),
+            effects: self.effects.clone(),
             axis: self.axis,
             mix: if self.ticks.is_multiple_of(2) { 1. } else { 0.5 },
             ticks: self.ticks,
+            phase: self.phase,
         }
     }
     fn record(&mut self) {
@@ -498,9 +517,10 @@ impl Fight {
         }
         self.look();
         for p in &mut self.players {
-            p.fracture = p.fracture.saturating_sub(1);
+            p.flash.1 = p.flash.1.saturating_sub(1);
             p.trailing_hp = (p.trailing_hp - 4).max(p.hp);
         }
+        self.effects.step();
         let mut event = Event::None;
         // Those in a throw do nothing else in this step.
         let bound: Vec<_> = self.players.iter().map(|p| p.bound).collect();
@@ -547,14 +567,52 @@ impl Fight {
                 }
             }
         }
+        self.glow();
         event
     }
 
     fn hear(&mut self, i: usize) {
         let p = &self.players[i];
         let sound = self.rules[i].get(p.id).and_then(Move::sound);
-        let now = sound.filter(|s| p.tick == s.1 + 1).and_then(|s| HEARD.get(usize::from(s.0).checked_sub(7)?));
-        self.heard.extend(now);
+        self.heard.extend(sound.filter(|s| p.tick == s.1 + 1).map(|s| s.0));
+    }
+    /// The light some moves throw off, DRACO's fire and NEREID's lightning, and the sparks of broken units.
+    fn glow(&mut self) {
+        for i in 0..self.players.len() {
+            let p = self.players[i];
+            if p.bound || p.out {
+                continue;
+            }
+            let kind = match self.rules[i].get(p.id).and_then(Move::sound).map(|s| s.0) {
+                Some(0x0c) => effects::FLAME,
+                Some(0x0e | 0x0f) => effects::BOLT,
+                _ => 0,
+            };
+            let broken = |n: usize| self.breaks && p.armor[self.rules[i].parts[n]] < BROKEN;
+            let turn = (self.ticks / 2) as usize;
+            let splash = self.wet && (turn + i * 2).is_multiple_of(4);
+            if kind == 0 && !splash && !(self.breaks && turn.is_multiple_of(4)) {
+                continue;
+            }
+            let Some(body) = self.body(i) else { continue };
+            if splash {
+                // Where something of them is in the water.
+                let low: Vec<_> = body.volumes.iter().filter(|v| v.1.y * UNIT < 0.3).map(|v| v.1 * UNIT).collect();
+                if let Some(at) = low.get(turn / 4 % low.len().max(1)) {
+                    self.effects.add(effects::FOAM, Vec3::new(at.x, 0.05, at.z), Vec3::ZERO);
+                }
+            }
+            let strikes = body.volumes.iter().filter(|v| kind > 0 && v.0 >= 0).map(|v| v.1 * UNIT).collect::<Vec<_>>();
+            let loose: Vec<_> = (0..body.volumes.len()).filter(|&n| turn.is_multiple_of(4) && broken(n)).collect();
+            let ahead = facing(p.heading) * 0.12;
+            for at in strikes {
+                let speed = if kind == effects::FLAME { Vec3::new(ahead.x, 0., ahead.y) } else { Vec3::ZERO };
+                self.effects.add(kind, at, speed);
+            }
+            if let Some(&n) = loose.get(turn / 4 % loose.len().max(1)) {
+                self.effects.leak(body.volumes[n].1 * UNIT);
+            }
+        }
     }
     fn body(&self, i: usize) -> Option<Body> {
         let p = &self.players[i];
@@ -602,7 +660,7 @@ impl Fight {
         for n in 0..2 {
             let (i, j) = (pair[n], pair[1 - n]);
             let rules = self.rules[i].clone();
-            let (Some((zone, state, at)), Some(m)) = (hits[n], rules.get(before[i].id)) else { continue };
+            let (Some((zone, state, at, part)), Some(m)) = (hits[n], rules.get(before[i].id)) else { continue };
             let side = if zone == 9 { 0 } else { zone as usize % 3 };
             let blow = Blow {
                 life: m.life(),
@@ -612,7 +670,7 @@ impl Fight {
                 push: before[i].heading + if before[i].quarter == 1 { 2048 } else { 0 } + [0, -192, 192][side],
                 side,
             };
-            match self.land([i, j], &before[j], zone, state, at, blow) {
+            match self.land([i, j], &before[j], zone, state, (at, self.rules[j].parts[part]), blow) {
                 Event::None => {}
                 e => {
                     self.players[j].taken[i] = m.id();
@@ -622,8 +680,16 @@ impl Fight {
         }
         event
     }
-    /// A blow of `i` on `j`, who was `b`.
-    fn land(&mut self, [i, j]: [usize; 2], b: &Player, zone: i16, state: i16, at: Vec3, blow: Blow) -> Event {
+    /// A blow of `i` on `j`, who was `b`, at a place and a part of the body.
+    fn land(
+        &mut self,
+        [i, j]: [usize; 2],
+        b: &Player,
+        zone: i16,
+        state: i16,
+        (at, part): (Vec3, usize),
+        blow: Blow,
+    ) -> Event {
         let rules = self.rules[j].clone();
         let from = &self.players[i];
         // One who looks at another opponent does not guard against this one behind it.
@@ -649,6 +715,8 @@ impl Fight {
                 let response = if broken.is_some() { Response::Broken } else { Response::Blocked };
                 self.feedback = Some((i, response, 0, 32));
                 self.impact = Some(Impact { point: at, blocked: true, heavy: broken.is_some(), age: 0 });
+                self.effects.guard(at);
+                self.heard.push(effects::GUARDED);
                 return Event::Guard;
             }
             Contact::Hit { stagger, fall, forced, zone } => (stagger, fall, forced, zone),
@@ -665,13 +733,10 @@ impl Fight {
         };
         let mut life = blow.life + blow.life * bonus / 8;
         if self.armor {
-            let plate = &mut target.armor[zone];
-            let whole = *plate;
-            *plate = u8::try_from(i32::from(whole) - 2 * blow.life).unwrap_or(0);
-            life += blow.life / PLATES[usize::from(*plate >> 4)];
-            if whole > 0 && *plate == 0 {
-                target.fracture = 36;
-            }
+            let plate = &mut target.armor[part];
+            *plate = worn(*plate, life);
+            life += life / PLATES[usize::from(*plate >> 4)];
+            target.flash = (part, 16);
         }
         target.hp = (target.hp - life).max(if self.mode == Mode::Practice { 0 } else { -1 });
         target.balance -= blow.balance + blow.balance * bonus * 3 / 16;
@@ -694,6 +759,16 @@ impl Fight {
         self.score[i] = self.score[i].saturating_add(life.max(0) as u32 * 50 * u32::from(combo));
         self.feedback = Some((i, if counter { Response::Counter } else { Response::Hit }, life, 38));
         self.impact = Some(Impact { point: at, blocked: false, heavy: down, age: 0 });
+        self.heard.push(match zone {
+            _ if ground => effects::GROUND,
+            _ if down => effects::FELLED,
+            2 => effects::LOW,
+            _ => effects::HIT,
+        });
+        self.effects.hit(at, down);
+        if counter {
+            self.effects.tear(j, part, at, facing(blow.push));
+        }
         Event::Hit
     }
     /// Bodies do not share a place (0x800504a4).
@@ -766,6 +841,11 @@ impl Fight {
             p.pos += facing(p.push) * 16. * UNIT;
             p.height = (p.height + p.lift).max(ABYSS);
             p.lift -= p.gravity;
+            if p.height == ABYSS {
+                let at = Vec3::new(p.pos.x, ABYSS * UNIT, p.pos.y);
+                self.effects.add(effects::BURST, at, Vec3::ZERO);
+                self.heard.push(effects::FELLED);
+            }
         }
     }
 
@@ -805,12 +885,14 @@ impl Fight {
                     continue;
                 }
                 let Some(body) = self.body(j) else { continue };
-                let touched = body.volumes.iter().filter(|v| far(v.1, at) <= v.2 + SHOT_RADIUS);
-                for state in touched.map(|v| if v.0 < 0 { v.0 } else { 0x80 }).collect::<Vec<_>>() {
+                let touched =
+                    body.volumes.iter().zip(&self.rules[j].parts).filter(|(v, _)| far(v.1, at) <= v.2 + SHOT_RADIUS);
+                for (state, part) in touched.map(|(v, p)| (if v.0 < 0 { v.0 } else { 0x80 }, *p)).collect::<Vec<_>>() {
                     let blow =
                         Blow { life: damage[0], balance: damage[1], launch, breaks: 0, push: s.heading, side: 0 };
-                    let e = self.land([i, j], &victim, zone, state, s.place, blow);
+                    let e = self.land([i, j], &victim, zone, state, (s.place, part), blow);
                     if e != Event::None {
+                        self.effects.add(effects::BLAST, s.place, Vec3::ZERO);
                         self.shots[i] = None;
                         event = e;
                         break;
@@ -954,6 +1036,8 @@ impl Fight {
         victim.balance -= balance;
         let point = Vec3::new(victim.pos.x, 0.8, victim.pos.y);
         self.impact = Some(Impact { point, blocked: false, heavy: true, age: 0 });
+        self.heard.push(effects::FELLED);
+        self.effects.hit(point, true);
         self.score[i] = self.score[i].saturating_add(life.max(0) as u32 * 50);
         self.feedback = Some((i, Response::Throw, life, 38));
     }
@@ -967,12 +1051,15 @@ impl Fight {
         next.time = self.limit;
         next.goal = self.goal;
         next.armor = self.armor;
+        next.breaks = self.breaks;
+        next.wet = self.wet;
         next.camera = self.camera;
         next.set_handicap(self.health);
         next.dummy = self.dummy;
         if next_round {
             next.wins = self.wins.clone();
             next.score = self.score;
+            next.clock = self.clock;
             next.round = self.round.saturating_add(1);
             next.seed = self.seed;
         }
@@ -1017,6 +1104,7 @@ impl Fight {
             }
             return Event::None;
         }
+        self.rest = if self.paused { self.rest.saturating_add(1) } else { 0 };
         if self.paused {
             if key(Key::Button(2)) {
                 self.restart(false);
@@ -1028,6 +1116,14 @@ impl Fight {
         }
         self.ticks = self.ticks.wrapping_add(1);
         self.heard.clear();
+        self.said = match self.phase {
+            Phase::Ready(READY) => Some(0),
+            Phase::Ready(SET) => Some(1),
+            Phase::Ready(GO) => Some(2),
+            Phase::Result(0) if self.time != 0 || self.limit == 0 => Some(3),
+            Phase::Result(150) if self.winner().is_some() && !self.lost() => Some(12),
+            _ => None,
+        };
         if let Some(h) = &mut self.impact {
             h.age += 1;
             if h.age >= 15 {
@@ -1058,11 +1154,14 @@ impl Fight {
             }
             Phase::Result(n) => {
                 self.phase = Phase::Result(n.saturating_add(1));
-                if n >= 145 {
+                self.dissolve(n);
+                if n >= OVER {
                     if !self.finished() {
                         self.restart(true)
                     } else if self.mode == Mode::Demo {
                         return Event::Leave;
+                    } else if self.mode == Mode::Arcade && !self.lost() {
+                        return Event::Continue;
                     }
                 }
                 return Event::None;
@@ -1073,10 +1172,11 @@ impl Fight {
             self.quiet = self.quiet.saturating_add(1);
             if self.quiet > 120 {
                 self.players[1].hp = FULL;
-                self.players[1].armor = [ARMOR; 3];
+                self.players[1].armor = [ARMOR; PARTS];
             }
             return event;
         }
+        self.clock += 1;
         if self.limit != 0 {
             self.time = self.time.saturating_sub(1);
         }
@@ -1095,6 +1195,26 @@ impl Fight {
             }
         }
         event
+    }
+    /// The arcade is over, if nobody continues.
+    pub fn lost(&self) -> bool {
+        self.mode == Mode::Arcade && self.wins[1] == self.goal
+    }
+    /// The beaten one goes up in two waves of light.
+    fn dissolve(&mut self, n: u16) {
+        if n.is_multiple_of(2) || !(matches!(n, 72..=100 | 132..=165)) {
+            return;
+        }
+        for i in 0..self.players.len() {
+            let p = &self.players[i];
+            if self.beaten(i) && (!p.out || p.height <= ABYSS) {
+                self.effects.rays(Vec3::new(p.pos.x, p.height * UNIT, p.pos.y));
+            }
+        }
+    }
+    /// Knocked out: what is left of them goes.
+    pub fn beaten(&self, i: usize) -> bool {
+        matches!(self.phase, Phase::Result(_)) && !self.players[i].alive()
     }
     /// What all computers in a room must agree on.
     pub fn hash(&self) -> u32 {

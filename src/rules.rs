@@ -12,18 +12,31 @@ use ok_zero_divide_converter::{
 };
 use std::collections::HashMap;
 
-pub const VERSION: i16 = 1;
+pub const VERSION: i16 = 2;
+/// The part of the body that each bone belongs to, by the bones' numbers and the shapes of the damage diagrams; 0: that
+/// of the bone it hangs from. No data on the disc names them: they are read off the diagrams.
+#[rustfmt::skip]
+fn parts(id: usize) -> &'static [u8] {
+    match id {
+        1 => &[4, 2, 3, 5, 6, 0, 7, 8, 0, 9, 0, 0, 10, 0, 0, 11, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 14, 15, 13],
+        6 => &[4, 2, 2, 3, 5, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 9, 10, 0, 11, 12, 0, 13, 14, 15],
+        7 => &[4, 2, 2, 3, 5, 6, 0, 0, 0, 0, 7, 8, 0, 0, 0, 0, 9, 10, 0, 11, 12, 0, 13, 0, 0, 14],
+        9 => &[2, 7, 7, 9, 10, 8, 11, 11, 13, 14, 12, 5, 6, 3, 4],
+        10 => &[3, 5, 5, 6, 6, 0, 0, 0, 7, 7, 8, 8, 0, 0, 0, 9, 10, 0, 11, 12, 0, 4, 13],
+        _ => &[4, 2, 3, 5, 6, 0, 0, 7, 8, 0, 0, 9, 10, 13, 11, 12, 14],
+    }
+}
 /// The clips a fighter's moves play.
 const CLIPS: usize = 256;
 
-fn i16_at(b: &[u8], at: usize) -> Result<i16> {
+pub fn i16_at(b: &[u8], at: usize) -> Result<i16> {
     let v = b.get(at..at + 2).with_context(|| format!("a rule at {at:#x} is outside its section"))?;
     Ok(i16::from_le_bytes([v[0], v[1]]))
 }
-fn u16_at(b: &[u8], at: usize) -> Result<usize> {
+pub fn u16_at(b: &[u8], at: usize) -> Result<usize> {
     Ok(usize::from(i16_at(b, at)? as u16))
 }
-fn u32_at(b: &[u8], at: usize) -> Result<usize> {
+pub fn u32_at(b: &[u8], at: usize) -> Result<usize> {
     Ok(u16_at(b, at)? | u16_at(b, at + 2)? << 16)
 }
 
@@ -56,9 +69,9 @@ fn world(s: &Skeleton, pose: &Pose) -> Result<HashMap<usize, (Quat, Vec3)>> {
     Ok(out)
 }
 
-struct Out(Vec<i16>);
+pub struct Out(pub Vec<i16>);
 impl Out {
-    fn put(&mut self, v: impl TryInto<i16>) -> Result<()> {
+    pub fn put(&mut self, v: impl TryInto<i16>) -> Result<()> {
         self.0.push(v.try_into().ok().context("a rule is too large")?);
         Ok(())
     }
@@ -66,7 +79,7 @@ impl Out {
     fn point(&mut self, [x, y, z]: Vec3) {
         self.0.extend([x, -y, -z].map(|c| c.round() as i16));
     }
-    fn bytes(&self) -> Vec<u8> {
+    pub fn bytes(&self) -> Vec<u8> {
         self.0.iter().flat_map(|v| v.to_le_bytes()).collect()
     }
 }
@@ -165,7 +178,7 @@ fn moves(b: &[u8], out: &mut Out) -> Result<()> {
 
 /// Each clip: the converter's number for it, its length, the ticks a turn takes, the ground it covers and, at each tick,
 /// the state and the place of every volume of the body.
-fn clips(s: &Table, rig: &Rig, out: &mut Out) -> Result<()> {
+fn clips(s: &Table, rig: &Rig, id: usize, out: &mut Out) -> Result<()> {
     let (bank, states, turns, roots, body) = (s.get(3)?, s.get(2)?, s.get(13)?, s.get(14)?, s.get(9)?);
     let [main, ..] = &rig.skeletons;
     let mut volumes = Vec::new();
@@ -179,6 +192,15 @@ fn clips(s: &Table, rig: &Rig, out: &mut Out) -> Result<()> {
     }
     out.put(volumes.len())?;
     out.0.extend(volumes.iter().map(|v| v.1));
+    let part = |bone: usize| {
+        let parent = |b: &usize| main.bones().iter().find(|o| o.id == *b && o.parent != *b).map(|o| o.parent);
+        let mut chain = std::iter::successors(Some(bone), parent).take(main.bones().len());
+        chain.find_map(|b| parts(id).get(b).copied().filter(|&p| p > 0)).unwrap_or(4)
+    };
+    out.0.extend(volumes.iter().map(|v| i16::from(part(v.0))));
+    // (in the order of the model's joints)
+    out.put(main.bones().len())?;
+    out.0.extend(main.bones().iter().map(|b| i16::from(part(b.id))));
     let mut first = HashMap::new();
     for i in 0..CLIPS {
         let at = u32_at(bank, 8 + i * 4).unwrap_or(0);
@@ -315,7 +337,7 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
         let mut out = Out(vec![VERSION]);
         commands(s.get(0)?, &mut out).with_context(|| format!("{name}'s commands"))?;
         moves(s.get(1)?, &mut out).with_context(|| format!("{name}'s moves"))?;
-        clips(s, &rigs[id], &mut out).with_context(|| format!("{name}'s volumes"))?;
+        clips(s, &rigs[id], id, &mut out).with_context(|| format!("{name}'s volumes"))?;
         to.write(&format!("rules/{name}.bin"), &out.bytes())?;
         let mut out = Out(vec![VERSION]);
         throws(s, &exe, &rigs, id, &mut out).with_context(|| format!("{name}'s throws"))?;

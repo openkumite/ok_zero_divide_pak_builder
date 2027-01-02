@@ -65,7 +65,7 @@ pub struct Setup {
     pub arena: usize,
     pub goal: u8,
     pub seconds: u16,
-    pub armor: bool,
+    pub breaks: bool,
     pub skill: u8,
     pub seed: u32,
 }
@@ -143,7 +143,7 @@ impl Party {
                 arena: 0,
                 goal: 2,
                 seconds: 60,
-                armor: false,
+                breaks: false,
                 skill: 4,
                 seed: 0,
             },
@@ -326,7 +326,7 @@ impl Party {
     fn play(&mut self, options: &Settings) -> News {
         self.note.clear();
         let s = &mut self.setup;
-        (s.goal, s.seconds, s.armor) = (options.goal, options.seconds, options.armor);
+        (s.goal, s.seconds, s.breaks) = (options.goal, options.seconds, options.breaks);
         s.skill = [1, 4, 8][options.difficulty];
         s.seed = sdk::random() as u32;
         self.seat = 0;

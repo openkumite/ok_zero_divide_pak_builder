@@ -1,19 +1,23 @@
 //! Only the displayed stage and the active costumes stay resident.
 use crate::{
     Catalog, Pick,
-    fight::{Fight, Phase, Snapshot},
-    model::Model,
+    effects::{Sheet, Spark},
+    fight::{self, Fight, Phase, READY, SET, Snapshot},
+    model::{self, Look, Model},
     player::{Ledge, MOST, Player},
     rules::UNIT,
     settings::Camera,
 };
 use anyhow::{Context, Result, ensure};
-use glam::{Mat4, Vec2, Vec3};
-use kumite_sdk::scene::{self, Light, Scene, Shadow};
+use glam::{Mat4, Quat, Vec2, Vec3};
+use kumite_sdk::scene::{self, Filter, Light, Scene, Shadow, Surface, Vertex};
 
 fn xyz(p: Vec2, y: f32) -> Vec3 {
     Vec3::new(p.x, y, p.y)
 }
+
+/// The disc's lens: 240 lines seen from 256 lines away.
+const LENS: f32 = 0.876;
 
 /// How far a fighter is over the ring's edge, from 0 to 1.
 fn overhang(p: &Player, mix: f32) -> f32 {
@@ -27,11 +31,90 @@ fn overhang(p: &Player, mix: f32) -> f32 {
     }
 }
 
+/// The map's solids: twelve flat sides of five corners, from the middle of the solid to a corner.
+const SOLID: f32 = 14.;
+/// The disc squeezes the map's models a little.
+const SLIM: f32 = 0.93;
+fn solid() -> (Vec<Vertex>, Vec<u32>) {
+    let long = (1. + 5f32.sqrt()) * 0.5;
+    let mut corners = vec![];
+    for a in [-1., 1.] {
+        for b in [-1., 1.] {
+            corners.extend([-1., 1.].map(|c| Vec3::new(a, b, c)));
+            let (a, b) = (a / long, b * long);
+            corners.extend([Vec3::new(0., a, b), Vec3::new(a, b, 0.), Vec3::new(b, 0., a)]);
+        }
+    }
+    let (mut points, mut indices) = (vec![], vec![]);
+    for a in [-1., 1.] {
+        for b in [-long, long] {
+            for side in [Vec3::new(0., b, a), Vec3::new(b, a, 0.), Vec3::new(a, 0., b)] {
+                let side = side.normalize();
+                let mut five = corners.clone();
+                five.sort_by(|p, q| q.dot(side).total_cmp(&p.dot(side)));
+                five.truncate(5);
+                let middle = five.iter().sum::<Vec3>() / 5.;
+                let (x, y) = ((five[0] - middle).normalize(), side.cross(five[0] - middle).normalize());
+                let angle = |p: &Vec3| (*p - middle).dot(y).atan2((*p - middle).dot(x));
+                five.sort_by(|p, q| angle(p).total_cmp(&angle(q)));
+                let first = points.len() as u32;
+                points.extend(five.iter().map(|p| Vertex {
+                    pos: (*p / 3f32.sqrt()).into(),
+                    color: [1.; 4],
+                    material: [0., 1., 0., 1.],
+                    normal: side.extend(0.).into(),
+                    ..Vertex::default()
+                }));
+                indices.extend([0, 2, 1, 0, 3, 2, 0, 4, 3].map(|n| first + n));
+            }
+        }
+    }
+    (points, indices)
+}
+/// The edges of a cube, in the disc's dots: two of them turn around the chosen solid.
+fn lines(mat: Mat4, units: f32) -> Vec<[Vec2; 2]> {
+    let mut edges = vec![];
+    for axis in 0..3 {
+        for (a, b) in [(-1., -1.), (-1., 1.), (1., 1.), (1., -1.)] {
+            edges.push([-1., 1.].map(|c| {
+                let mut v = [a, b, c];
+                v.rotate_right(axis);
+                let at = mat.transform_point3(v.into()) / units;
+                Vec2::new(at.x / 0.625 + 256., 120. - at.y)
+            }));
+        }
+    }
+    edges
+}
+/// Ticks of a pause before the camera goes around.
+const AROUND: u32 = 126;
+/// The tick of a result when the picture leaves the one who fell.
+const CUT: u16 = 190;
+/// How far the camera still is from the fight while it flies in.
+fn opening(left: u16) -> f32 {
+    ease((f32::from(left) - f32::from(SET - 62)) / 62.)
+}
+
 #[derive(Default)]
 pub struct View {
     slots: [Option<Model>; 1 + MOST],
     /// Where the camera looks and from how far, while it follows more than two.
     seen: Option<(Vec2, f32)>,
+    sheet: Option<Sheet>,
+    /// How dark the first arena is: 0 to 1 at dusk, then 2.
+    night: Option<f32>,
+    /// The pictures behind the models of the menus, by their places.
+    backs: Vec<u32>,
+    solid: Option<Vec<Vertex>>,
+    face: Option<Vec<Vertex>>,
+}
+/// After those of the models.
+const EFFECTS: u32 = (1 + MOST as u32) * 128;
+
+/// From 0 to 1, without a jolt at either end.
+fn ease(t: f32) -> f32 {
+    let t = t.clamp(0., 1.);
+    t * t * (3. - 2. * t)
 }
 
 impl View {
@@ -48,36 +131,79 @@ impl View {
         if let Some(c) = m.bones.clips.first() {
             m.pose(Mat4::IDENTITY, Some(0), (clock as f32 / 60.) % c.seconds.max(0.01))?;
         }
+        m.run(clock)?;
         Ok(())
     }
     fn show(&self, eye: Vec3, aim: Vec3, actors: &[Vec2], tick: u32) -> Scene {
         let mut s = Scene::new(eye.into(), aim.into(), 0.64);
-        s.background = Some([9, 14, 27]);
+        s.background = self.slots[0].as_ref().map(|m| m.sky);
         s.tick = tick;
         s.ambient = [0.70, 0.72, 0.77];
         s.fill = [0.08, 0.08, 0.08];
         let dir = [0.32, 0.84, 0.43];
         s.lights[0] = Light { toward: dir, color: [0.51, 0.46, 0.41] };
         s.lights[1] = Light { toward: [-0.6, 0.45, -0.65], color: [0.24, 0.31, 0.48] };
+        if let Some(n) = self.night {
+            let warm = 1. - n.min(1.);
+            s.ambient =
+                (Vec3::from(s.ambient) * Vec3::new(1. + 0.08 * warm, 1. - 0.05 * warm, 1. - 0.08 * warm)).into();
+            if n > 1. {
+                // Lit by the lamps in the floor.
+                s.ambient = [0.16, 0.17, 0.2];
+                s.fill = [0.; 3];
+                s.lights[0].color = [0.12; 3];
+                s.lights[1] = Light { toward: [0.1, -0.75, 0.65], color: [0.95, 0.95, 1.] };
+                s.lights[2] = Light { toward: [-0.1, -0.75, -0.65], color: [0.95, 0.95, 1.] };
+            }
+        }
         let corner = |pick: fn(Vec2, Vec2) -> Vec2| actors.iter().copied().reduce(pick);
         if let (Some(a), Some(b)) = (corner(Vec2::min), corner(Vec2::max)) {
             // Two are the corners themselves.
             let [a, b] = if actors.len() < 3 { [actors[0], *actors.last().unwrap_or(&a)] } else { [a, b] };
-            s.shadow = Some(Shadow { toward: dir, floor: 0., alpha: 0.6, around: [a, b].map(|p| xyz(p, 0.).into()) });
+            s.shadow = Some(Shadow { toward: dir, floor: 0., alpha: 0.92, around: [a, b].map(|p| xyz(p, 0.).into()) });
         }
-        for m in self.slots.iter().take(1 + actors.len()).flatten() {
-            s.meshes.extend(m.meshes());
+        for clear in [false, true] {
+            for m in self.slots.iter().take(1 + actors.len()).flatten() {
+                s.meshes.extend(m.meshes(clear));
+            }
         }
         s
     }
     pub fn battle(&mut self, data: &Catalog, picks: &[Pick], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         let shot = f.displayed();
         self.stage(data, arena, shot.ticks)?;
+        // Dusk falls on the first arena, and from the second round on it is night.
+        self.night = if arena != 0 {
+            None
+        } else if f.round > 1 {
+            Some(2.)
+        } else {
+            Some((f.clock as f32 / 1200.).min(1.))
+        };
+        if let (Some(night), Some(m)) = (self.night, &mut self.slots[0]) {
+            m.dusk(night)?;
+        }
         let mut height = 0f32;
         let mut at = vec![Vec2::ZERO; shot.players.len()];
         let mut lift = 0f32;
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
+            m.arm(&data.bare(picks[i]).file, i as u32 + 1, &f.rules[i].joints)?;
+            let mut look = Look::WHOLE;
+            if f.breaks {
+                let broken = (0..16).filter(|&n| n > 1 && p.armor[n] < fight::BROKEN);
+                look.broken = broken.fold(0, |all, n| all | 1 << n);
+            }
+            if let Phase::Result(n) = shot.phase
+                && !p.alive()
+            {
+                look.size = 1. - ease((f32::from(n) - f32::from(fight::GONE[0])) / f32::from(fight::GONE[1]));
+            }
+            look.loose = shot.effects.shards[i].map(|s| {
+                let spin = (f32::from(s.age) + shot.mix) * 0.35;
+                let at = s.place - s.speed * (1. - shot.mix);
+                (s.part, Mat4::from_translation(at) * Mat4::from_rotation_x(spin) * Mat4::from_rotation_y(spin * 0.7))
+            });
             height = height.max(m.standing_height);
             let place = |p: &Player, mix: f32| {
                 let (pos, height, turn) = p.placed(mix);
@@ -96,7 +222,7 @@ impl View {
                 let track = &throw.tracks[usize::from(i != h.by)];
                 let poses = [track.pose(t as u16), track.pose(t as u16 + 1)];
                 let mat = place(&shot.players[h.by], 1.);
-                m.throw(mat, poses, t.fract(), p.armor)?;
+                m.throw(mat, poses, t.fract(), &look)?;
                 let root = poses[0].first().map_or(Vec3::ZERO, |b| Vec3::from([b[4], b[5], b[6]].map(f32::from)));
                 let spot = mat.transform_point3(root * UNIT);
                 at[i] = Vec2::new(spot.x, spot.z);
@@ -105,22 +231,49 @@ impl View {
             at[i] = p.placed(shot.mix).0;
             lift = lift.max(p.placed(shot.mix).1);
             let (slot, time, previous) = p.motion(&f.rules[i], shot.mix).context("Missing move")?;
-            m.play(place(p, shot.mix), slot, time, previous, p.armor)?;
+            m.play(place(p, shot.mix), slot, time, previous, &look)?;
         }
         let mut scene = if at.len() > 2 {
             self.among(f, &shot, &at, height, lift.max(0.), aspect)
         } else {
-            self.between(f, &shot, &at, height, lift, aspect)
+            let duel = self.between(f, &shot, &at, height, lift, aspect);
+            Scene { fov: LENS, ..duel }
         };
-        if let Some(hit) = shot.impact {
-            let glow = Vec3::from(if hit.blocked { [0.30, 0.65, 1.] } else { [1., 0.61, 0.20] });
-            let pulse = (1. - hit.age as f32 / 10.).max(0.);
-            let color = glow * pulse * pulse * 1.8;
-            scene.flash = Some((color.into(), hit.point.into()));
-            scene.flash_radius = if hit.heavy { 1.48 } else { 0.96 };
-        }
+        self.sprites(&mut scene, &shot, arena)?;
         scene::show(Some(scene.clone()));
         Ok(scene)
+    }
+    /// The disc's effects turn to the camera.
+    fn sprites(&mut self, scene: &mut Scene, shot: &Snapshot, arena: usize) -> Result<()> {
+        const MANY: usize = crate::effects::MOST + 16;
+        let sheet = if let Some(sheet) = &self.sheet {
+            sheet
+        } else {
+            let im = crate::png(&crate::read("images/effects.png")?)?;
+            ensure!(scene::material(EFFECTS, im.dimensions().into(), Filter::Sharp, &im), "Effects rejected");
+            let indices: Vec<_> = (0..MANY as u32).flat_map(|i| [0, 1, 2, 0, 2, 3].map(|n| i * 4 + n)).collect();
+            for (n, surface) in [Surface::Translucent, Surface::Additive].into_iter().enumerate() {
+                let none = vec![Vertex::default(); MANY * 4];
+                ensure!(scene::mesh(EFFECTS + n as u32, EFFECTS, surface, true, &none, &indices), "Effects rejected");
+            }
+            self.sheet.insert(Sheet::load()?)
+        };
+        let mut all = crate::effects::scenery(arena, shot.ticks);
+        all.extend(&shot.effects.sparks);
+        for s in shot.shots.iter().flatten() {
+            all.push(Spark { age: s.age, ..Spark::new(crate::effects::GLOW, s.place, Vec3::ZERO) });
+        }
+        let forward = (Vec3::from(scene.target) - Vec3::from(scene.eye)).normalize();
+        let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
+        for (n, mut quads) in sheet.quads(&all, shot.mix, right, right.cross(forward)).into_iter().enumerate() {
+            if quads.is_empty() {
+                continue;
+            }
+            quads.resize(MANY * 4, Vertex::default());
+            ensure!(scene::mesh_move(EFFECTS + n as u32, &quads), "Effects rejected");
+            scene.meshes.push(EFFECTS + n as u32);
+        }
+        Ok(())
     }
     /// The picture of three or four: from higher, to tell who stands behind whom.
     fn among(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, rise: f32, aspect: f32) -> Scene {
@@ -134,7 +287,7 @@ impl View {
             (along.clone().fold(f32::MAX, f32::min), along.fold(f32::MIN, f32::max))
         };
         let ((left, right), (far, near)) = (range(axis), range(deep));
-        let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
+        let intro = if let Phase::Ready(n) = f.phase { opening(n) } else { 0. };
         let zoom = if f.camera == Camera::Wide { 1.25 } else { 1. };
         let middle = axis * (left + right) * 0.5 + deep * (far + near) * 0.5;
         let need = ((right - left + 2.9) / (aspect * 0.62)).max(height * 2.3 + rise * 1.5) + (near - far) * 0.62;
@@ -151,21 +304,47 @@ impl View {
         let eye = xyz(mid + orbit * distance * 0.94, center + 0.5 + distance * 0.3 + intro * 3.);
         self.show(eye, xyz(mid, center), at, shot.ticks)
     }
-    fn between(&self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, lift: f32, aspect: f32) -> Scene {
+    fn between(&mut self, f: &Fight, shot: &Snapshot, at: &[Vec2], height: f32, lift: f32, aspect: f32) -> Scene {
         let axis = shot.axis;
-        let mid = (at[0] + at[1]) * 0.5;
-        let gap = at[0].distance(at[1]);
+        let phase = if f.progress().is_some() { Phase::Play } else { f.phase };
+        let fallen = shot.players.iter().position(|p| p.out && p.height < -2. / UNIT);
+        if let (Some(i), Phase::Result(n)) = (fallen, phase)
+            && n < CUT
+        {
+            // Straight down after the one who fell.
+            let p = &shot.players[i];
+            let eye = xyz(at[i] * 0.97, 2.2);
+            return self.show(eye, xyz(at[i], p.placed(shot.mix).1), at, shot.ticks);
+        }
+        let mut mid = (at[0] + at[1]) * 0.5;
+        let mut gap = at[0].distance(at[1]);
         let over = [0, 1].map(|i| overhang(&shot.players[i], shot.mix));
-        let edge = over[0].max(over[1]);
+        let mut edge = over[0].max(over[1]);
         // Seen from outside the ring, a fighter below its edge is not behind the floor.
-        let side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
-        let intro = if let Phase::Ready(n) = f.phase { (n as f32 / 80.).powi(2) } else { 0. };
-        let end = if let Phase::Result(n) = f.phase { (n as f32 / 95.).min(1.) } else { 0. };
-        // Keep the horizon low and widen the shot smoothly for aerial play.
-        let rise = lift.max(0.);
-        let distance =
-            ((gap + 2.15) / (aspect * 0.62)).max(height * 1.97 + gap * 0.13 + rise * 1.84) + edge * 2.5 + intro * 4.4;
-        let t = shot.ticks.saturating_sub(80) as f32;
+        let mut side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
+        let intro = if let Phase::Ready(n) = phase { opening(n) } else { 0. };
+        let mut rise = lift.max(0.);
+        let mut end = 0.;
+        // The winner alone, in the middle.
+        if let (Phase::Result(n), Some(w)) = (phase, f.winner()) {
+            end = if fallen.is_some() { 1. } else { ease((f32::from(n) - 190.) / 60.) };
+            mid = mid.lerp(at[w], end);
+            gap *= 1. - end;
+            edge *= 1. - end;
+            side *= 1. - end;
+            rise *= 1. - end;
+        }
+        // The disc's distance, farther away on a screen narrower than its own; it comes closer slowly.
+        let need = (gap * 1.27 * (4. / 3. / aspect).max(1.)).max(2.9) + rise * 0.9 + edge * 1.8;
+        let near = match self.seen {
+            Some((_, near)) if matches!(phase, Phase::Play) => {
+                near + (need - near) * if need > near { 0.15 } else { 0.012 }
+            }
+            _ => need,
+        };
+        self.seen = Some((mid, near));
+        let distance = near + intro * 10.6;
+        let t = shot.ticks.saturating_sub(u32::from(READY)) as f32;
         let fade = (t / 45.).min(1.);
         let (turn, zoom) = match f.camera {
             Camera::Normal => (0., 1.),
@@ -175,13 +354,52 @@ impl View {
             Camera::Switch => (if f.round.is_multiple_of(2) { 0.41 * fade } else { -0.41 * fade }, 1.),
         };
         let distance = distance * zoom;
-        let angle = side + f.progress().map_or(0.92 * intro + turn - 0.24 * end, |t| 0.53 - 0.83 * t);
+        // A pause that lasts is looked at from all around.
+        if f.paused && f.rest >= AROUND {
+            let distance = distance * 1.15;
+            let orbit = Vec2::from_angle(0.3 - (f.rest - AROUND) as f32 * 0.003).rotate(axis.perp());
+            let eye = xyz(mid + orbit * distance, height * 0.56 + distance * 0.25);
+            return self.show(eye, xyz(mid, height * 0.5), at, shot.ticks);
+        }
+        let close = f.winner().map_or(0., |w| {
+            // From in front of the winner's shoulder.
+            let ahead = crate::player::facing(shot.players[w].heading);
+            axis.perp().angle_to(ahead) * 0.6
+        });
+        let angle = side + f.progress().map_or(1.5 * intro + turn + close * end, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
-        let center = height * 0.56 + rise * 0.54 - edge * 0.8;
-        let eye = xyz(mid + orbit * distance, center - 0.24 + intro * 5.2 + edge * 0.6);
+        let center = 1.26 + rise * 0.54 - edge * 0.8;
+        let eye = xyz(mid + orbit * distance, center + intro * 5.9 + edge * 0.6);
+        // It looks up a little.
+        let center = center + near * 0.075 * (1. - intro);
         self.show(eye, xyz(mid, center), at, shot.ticks)
     }
 
+    /// A picture of the menus behind the models: `at` in the disc's dots, `from` in parts of the picture.
+    fn back(&mut self, scene: &mut Scene, n: u32, name: &str, at: [f32; 4], from: [f32; 4], units: f32) -> Result<()> {
+        let id = EFFECTS + 30 + n;
+        let [x, y, w, h] = at;
+        let far = -700. - 20. * n as f32;
+        // It is as large as if it were in the middle of the scene.
+        let size = units * (4000. - far) / 4000.;
+        let points = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[u, v]| Vertex {
+            pos: [(x + w * u - 256.) * 0.625 * size, (120. - y - h * v) * size, far],
+            uv: [from[0] + from[2] * u, from[1] + from[3] * v],
+            color: [1.; 4],
+            normal: [0., 0., 1., 0.],
+            ..Vertex::default()
+        });
+        if !self.backs.contains(&n) {
+            let im = crate::png(&crate::read(&format!("images/{name}.png"))?)?;
+            ensure!(scene::material(id, im.dimensions().into(), Filter::Sharp, &im), "Cannot display {name}");
+            let made = scene::mesh(id, id, Surface::Scenery, true, &points, &[0, 2, 1, 0, 3, 2]);
+            ensure!(made, "Cannot display {name}");
+            self.backs.push(n);
+        }
+        ensure!(scene::mesh_move(id, &points), "Cannot display {name}");
+        scene.meshes.push(id);
+        Ok(())
+    }
     /// Put the two unskinned busts on a common plane in the UI safe area.
     /// A shallow field of view keeps both portraits front-facing off axis.
     pub fn portraits(
@@ -193,18 +411,19 @@ impl View {
         aspect: f32,
         duel: bool,
     ) -> Result<()> {
-        let units = (aspect * 540. / 960.).min(1.);
+        let units = (aspect * 0.75).min(1.);
         let mut scene = Scene::new([0., 0., 4000.], [0., 0., 0.], 2. * (270f32 / 4000.).atan());
-        scene.background = Some([24, 32, 43]);
         scene.clip = [3000., 5000.];
         scene.ambient = [0.82, 0.85, 0.89];
         scene.lights[0] = Light { toward: [0.34, 0.75, 0.56], color: [0.45, 0.43, 0.42] };
         scene.lights[1] = Light { toward: [-0.87, 0.28, -0.4], color: [0.29, 0.36, 0.48] };
         for (i, pick) in picks.into_iter().enumerate().take(if duel { 2 } else { 1 }) {
+            let window = [28. + 280. * i as f32, 40., 176., 115.];
+            self.back(&mut scene, i as u32, "select_05_pal02", window, [0., 0., 0.5, 0.5], units * 2.25)?;
             let tick = ticks[i];
             let dir = if i == 0 { 1. } else { -1. };
             let angle = if locked[i] { 0. } else { dir * (0.45 + tick as f32 * 0.021) };
-            let anchor = Vec3::new(-245. * dir, 64., 0.);
+            let anchor = Vec3::new(-197. * dir, 50., 0.);
             let model = if pick.id < crate::STANDARD {
                 let m = self.load(i + 1, data.portrait(pick.id)?)?;
                 // Each bust has a different origin relative to its shoulders.
@@ -234,10 +453,89 @@ impl View {
                 m.pose(mat, Some(0), (tick as f32 / 60.) % m.bones.clips[0].seconds.max(0.01))?;
                 m
             };
-            scene.meshes.extend(model.meshes());
+            scene.meshes.extend(model.meshes(false));
         }
         scene::show(Some(scene));
         Ok(())
+    }
+    /// The solids of the tower's map. Returns the lines of the frame around the chosen room, in the disc's dots.
+    pub fn tower(&mut self, beaten: u16, room: usize, clock: u32, aspect: f32) -> Result<Vec<[Vec2; 2]>> {
+        const FACE: u32 = EFFECTS + 10;
+        let load = |file: &str| {
+            let glb = model::open(&crate::read(&format!("models/{file}.glb"))?)?;
+            model::pieces(&glb, true)?.pop().with_context(|| format!("Empty {file}"))
+        };
+        if self.solid.is_none() {
+            ensure!(scene::material(FACE, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
+            let ((points, indices), face) = (solid(), load("map_face")?);
+            for n in 0..=10 {
+                let (points, indices) = if n == 0 { (&face.points, &face.indices) } else { (&points, &indices) };
+                ensure!(scene::mesh(FACE + n, FACE, Surface::Actor, true, points, indices), "Mesh rejected");
+            }
+            (self.solid, self.face) = (Some(points), Some(face.points));
+        }
+        let units = (aspect * 0.75).min(1.);
+        let mut scene = Scene::new([0., 0., 4000.], [0.; 3], 2. * (120f32 / 4000.).atan());
+        scene.clip = [3000., 5000.];
+        scene.ambient = [0.2; 3];
+        scene.lights[0] = Light { toward: [-0.2, 0.85, 0.45], color: [0.95; 3] };
+        // The clouds pass behind the panel.
+        let wide = 512. * (aspect * 0.75).max(1.);
+        let by = (clock as f32 * 0.25) % wide;
+        for n in 0..2 {
+            let at = [256. - wide * 0.5 - by + wide * n as f32, 0., wide, 240.];
+            self.back(&mut scene, 4 + n, "map_sky", at, [0., 0., 1., 1.], units)?;
+        }
+        self.back(&mut scene, 3, "map_frames", [16., 16., 256., 256.], [0., 0., 1., 1.], units)?;
+        let (solid, face) = (self.solid.as_ref().context("No solid")?, self.face.as_ref().context("No face")?);
+        // One unit is one line of the disc's picture, and a dot is 0.625 of it wide.
+        let mut put = |n: u32, piece: &[Vertex], at: Vec2, turn: Quat, size: f32, color: Vec3| {
+            let mat = Mat4::from_scale(Vec3::splat(units))
+                * Mat4::from_translation(Vec3::new((at.x - 256.) * 0.625, 120. - at.y, 0.))
+                * Mat4::from_scale(Vec3::new(SLIM, 1., 1.) * size)
+                * Mat4::from_quat(turn);
+            let mut points = piece.to_vec();
+            for v in &mut points {
+                v.pos = mat.transform_point3(v.pos.into()).into();
+                let n = mat.transform_vector3(Vec3::from_slice(&v.normal[..3])).normalize_or(Vec3::Y);
+                v.normal = n.extend(0.).into();
+                v.color = (Vec3::from_slice(&v.color[..3]) * color).extend(1.).into();
+            }
+            ensure!(scene::mesh_move(FACE + n, &points), "Cannot pose the map");
+            scene.meshes.push(FACE + n);
+            Ok(mat)
+        };
+        let t = clock as f32 / 60.;
+        let spin = |turn: f32| Quat::from_rotation_y(turn) * Quat::from_rotation_x(0.5);
+        put(0, face, Vec2::new(198., 53.), Quat::from_rotation_y(0.25 * (t * 0.8).sin()), 43., Vec3::ONE)?;
+        put(10, solid, Vec2::new(293., 208.), spin(t * 0.7), SOLID, Vec3::new(0., 0., 2.5))?;
+        let (level, first, _) = crate::floor(beaten);
+        let mut wire = vec![];
+        let mut n = 0;
+        for (floor, rooms) in crate::LEVELS.into_iter().enumerate() {
+            let (radius, deep, y) = [(50., 5., 169.), (102., 10., 128.), (0., 0., 94.), (0., 0., 50.)][floor];
+            for k in 0..rooms {
+                // The ring turns until the chosen room is in front.
+                let chosen = if floor == level { (room - first) as f32 } else { 0. };
+                let drift = if floor == level { 0. } else { t * 0.5 };
+                let (sin, cos) = (std::f32::consts::TAU * (k as f32 - chosen) / rooms as f32 + drift).sin_cos();
+                let at = Vec2::new(293. + radius * sin, y + deep * cos);
+                let shade = if floor == level && beaten >> n & 1 == 0 { 1.15 } else { 0.42 };
+                let mat = put(n as u32 + 1, solid, at, spin(t * 0.7 + n as f32), SOLID, Vec3::splat(shade))?;
+                if n == room {
+                    let still = mat * Mat4::from_quat(spin(t * 0.7 + n as f32).inverse());
+                    for turn in [
+                        Quat::from_rotation_y(-t * 0.9) * Quat::from_rotation_x(t * 0.4),
+                        Quat::from_rotation_z(t * 0.5) * Quat::from_rotation_y(t * 1.3),
+                    ] {
+                        wire.extend(lines(still * Mat4::from_quat(turn), units));
+                    }
+                }
+                n += 1;
+            }
+        }
+        scene::show(Some(scene));
+        Ok(wire)
     }
     pub fn preview(
         &mut self,
