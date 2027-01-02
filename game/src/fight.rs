@@ -61,8 +61,8 @@ const SEA: usize = 4;
 /// The tenth arena floats in nothing, and its ring is far smaller (measured in the running game).
 pub const GRID: usize = 9;
 pub const SMALL: f32 = 1365. * UNIT;
-/// The buttons of the pad: square guards, cross kicks, circle punches, triangle grabs.
-pub const GUARD: u16 = 1 | TARGET | SHOULDERS[3];
+/// The buttons of the pad: square guards, cross kicks, circle punches, triangle grabs. TARGET takes the next opponent.
+pub const GUARD: u16 = 1 | SHOULDERS[3];
 pub const GRAB: u16 = 2;
 pub const KICK: u16 = 4;
 pub const PUNCH: u16 = 8;
@@ -250,6 +250,8 @@ pub struct Fight {
     pub replay: Option<usize>,
     pads: Vec<Vec<u16>>,
     latched: [u16; MOST],
+    /// Who held TARGET in the last tick.
+    aiming: [bool; MOST],
     before: [u16; MOST],
     pub ring_out: bool,
     quiet: u16,
@@ -430,6 +432,7 @@ impl Fight {
             rest: 0,
             pads: vec![vec![0; 64]; n],
             latched: [0; MOST],
+            aiming: [false; MOST],
             before: [0; MOST],
             impact: None,
             holds: vec![None; n],
@@ -548,7 +551,8 @@ impl Fight {
             shot: self.shots.iter().map(Option::is_some).collect(),
         }
     }
-    /// Whom each of more than two fights: the nearest opponent, changed between moves and not for a small difference.
+    /// Whom each of more than two fights: the one its player picked, or the nearest opponent, changed between moves and
+    /// not for a small difference.
     fn aim(&mut self) {
         for i in 0..self.players.len() {
             let p = &self.players[i];
@@ -559,11 +563,19 @@ impl Fight {
             }
             let far = |j: usize| self.players[j].pos.distance(p.pos);
             let others = (0..self.players.len()).filter(|&j| self.side(j) != self.side(i) && self.players[j].alive());
+            let after = others.clone().find(|&j| j > p.foe).or_else(|| others.clone().next());
             let Some(near) = others.min_by(|&a, &b| far(a).total_cmp(&far(b))) else { continue };
-            if near != p.foe && (!old.alive() || far(near) < far(p.foe) * 0.65) {
-                let p = &mut self.players[i];
-                (p.foe, p.swing) = (near, 16);
+            let closer = !old.alive() || (!p.picked && far(near) < far(p.foe) * 0.65);
+            let (foe, picked) = match after {
+                Some(j) if p.next => (j, true),
+                _ if closer => (near, false),
+                _ => (p.foe, p.picked),
+            };
+            let p = &mut self.players[i];
+            if foe != p.foe {
+                p.swing = 16;
             }
+            (p.foe, p.picked, p.next) = (foe, picked, false);
         }
         for i in 0..self.players.len() {
             let to = self.players[self.players[i].foe].pos;
@@ -1114,6 +1126,7 @@ impl Fight {
         let ticks = rules.clip(m).map_or(1, |c| c.ticks.max(1));
         let walk = (m.next[2] as u16 & 0x8000 == 0).then_some((victim.pos + place * UNIT, look, ticks));
         self.holds[i] = Some(Hold { by: i, on: j, id, throw: m.extra(), walk, tick: 0, damage });
+        self.players[j].picked &= self.players[j].foe == i;
         (self.players[j].foe, self.players[j].thrower) = (i, i);
         for n in [i, j] {
             let p = &mut self.players[n];
@@ -1333,6 +1346,11 @@ impl Fight {
             let now = original(pad);
             *latched |= now & !*before;
             *before = now;
+        }
+        for ((p, aiming), pad) in self.players.iter_mut().zip(&mut self.aiming).zip(input.pads).take(self.humans) {
+            let now = pad & TARGET != 0;
+            p.next |= now && !*aiming && self.phase == Phase::Play;
+            *aiming = now;
         }
         let mut event = Event::None;
         // A step at every second tick; a tap between two steps still counts.

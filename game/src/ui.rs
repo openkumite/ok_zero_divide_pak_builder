@@ -1039,7 +1039,14 @@ impl Canvas {
         for (i, p) in shown.players.iter().enumerate().filter(|(_, p)| p.alive()) {
             let (pos, height, _) = p.placed(shown.mix);
             let head = if p.felled(&f.rules[i]) { 1.2 } else { 2.75 };
-            let Some(c) = project(scene, Vec3::new(pos.x, height + head, pos.y), size) else { continue };
+            let Some(mut c) = project(scene, Vec3::new(pos.x, height + head, pos.y), size) else { continue };
+            // Whom the players here fight.
+            let here = |j: usize| if party.online() { j == party.seat } else { j < f.humans };
+            let hunters: Vec<_> = (0..shown.players.len())
+                .filter(|&j| here(j) && shown.players[j].alive() && shown.players[j].foe == i)
+                .collect();
+            // Never behind the health bars.
+            c.y = c.y.max(self.y + self.scale * (89. + 18. * hunters.len() as f32));
             let color = SEATS[i];
             let d = 6. * self.scale;
             self.list.push(Draw::Polygon {
@@ -1051,6 +1058,12 @@ impl Canvas {
             let w = text.len() as f32 * 9. + 8.;
             self.rect([at[0] - w * 0.5, at[1] - 9., w, 18.], [4, 11, 22, 170]);
             self.text(at[0], at[1], 15., text, color, Align::Center);
+            for (n, j) in hunters.into_iter().enumerate() {
+                let text = if party.online() || f.humans == 1 { "TARGET".into() } else { format!("{}P TARGET", j + 1) };
+                let (w, y) = (text.len() as f32 * 7.4 + 8., at[1] - 18. * (n + 1) as f32);
+                self.rect([at[0] - w * 0.5, y - 8., w, 16.], SEATS[j]);
+                self.text(at[0], y, 12., text, DARK, Align::Center);
+            }
         }
     }
     fn party(&mut self, g: &Divide) {
@@ -1159,6 +1172,10 @@ impl Canvas {
                 self.rect([x + 8., 303., w - 16., 14.], SEATS[i % 2]);
                 self.text(mid, 310., 12., ["TEAM 1+3", "TEAM 2+4"][i % 2], DARK, Align::Center);
             }
+        }
+        if s.fighters > 2 {
+            let hint = "In the fight TARGET switches the opponent:   R3   or   O / Tab   (2P keyboard: comma)";
+            self.text(480., 352., 15., hint, FAINT, Align::Center);
         }
         let others = if s.humans < s.fighters { "      2   Change CPU" } else { "" };
         self.footer(format!(

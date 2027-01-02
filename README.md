@@ -84,6 +84,7 @@ turns that off.
 | Dash or backdash | Forward or back twice | |
 | Sidestep | Down, Down, 1 or Up, Up, 1 | |
 | Get up or climb back sooner | Tap the buttons | |
+| Switch the opponent (three or four fighters) | R3 | O or Tab; P2: comma |
 
 **Forward** means toward the opponent. Every fighter has its own commands and strings: pause and
 press 1 for the list, with the height and the damage of each. A command written `F F P` is
@@ -120,7 +121,8 @@ on damage and combo length. Winning a round adds a bonus based on the life left.
 or four, 2 vs 2 (players 1 and 3 against 2 and 4) and 1 vs 1. The computer plays the empty places. On one device each player needs
 a gamepad; two can share a keyboard.
 
-Each fighter faces the nearest opponent and changes to another one between moves. Blows hit every
+Each fighter faces the nearest opponent and changes to another one between moves. The target button takes
+the next one instead and keeps it until it is out or throws you; TARGET over a head shows whom you face. Blows hit every
 opponent they reach, not a partner. The last side standing wins the round. The disc has only
 matches of two, so these rules, the camera and the display are this pak's own.
 

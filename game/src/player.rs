@@ -81,6 +81,9 @@ pub struct Player {
     pub bound: bool,
     /// Steps left to turn to another opponent.
     pub swing: u8,
+    /// It was told to take the next opponent, and it keeps the one it was told to take.
+    pub next: bool,
+    pub picked: bool,
     /// The steps it has been at the bottom, out of the ring.
     pub rest: u16,
     pub combo: u8,
@@ -150,6 +153,8 @@ impl Player {
             thrower: foe,
             bound: false,
             swing: 0,
+            next: false,
+            picked: false,
             rest: 0,
             combo: 0,
             praise: (0, 0),

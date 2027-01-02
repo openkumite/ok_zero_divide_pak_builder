@@ -5,7 +5,7 @@ use kumite_sdk::{self as sdk, Input, Key, Room, button::*};
 use serde::{Deserialize, Serialize};
 
 /// What a room carries of a pad.
-const CARRIED: u16 = 0x1ff;
+const CARRIED: u16 = 0x1ff | TARGET;
 const CONFIRM: u16 = START | 4 | 8;
 const PICKS: [Pick; 4] =
     [Pick { id: 0, costume: 0 }, Pick { id: 4, costume: 0 }, Pick { id: 1, costume: 0 }, Pick { id: 6, costume: 0 }];
@@ -126,7 +126,7 @@ pub struct Party {
 }
 
 /// A pad as a room carries it: the extra guard buttons are its first.
-fn carried(pad: u16) -> u16 {
+pub fn carried(pad: u16) -> u16 {
     (pad | u16::from(pad & GUARD != 0)) & CARRIED
 }
 
