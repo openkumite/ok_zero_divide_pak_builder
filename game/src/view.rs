@@ -4,6 +4,7 @@ use crate::{
     effects::Sheet,
     fight::{self, Fight, Phase, READY, SET, Snapshot},
     model::{self, Look, Model},
+    names::Sign,
     player::{Ledge, MOST, Player},
     rules::UNIT,
     settings::Camera,
@@ -219,6 +220,8 @@ pub struct View {
     face: Option<Vec<Vertex>>,
     /// The boss's face at rest and its six shapes.
     shapes: Vec<(Vec<Vertex>, Vec<u32>)>,
+    /// The signs of the page for the name.
+    signs: Vec<(Vec<Vertex>, Vec<u32>)>,
     shell: Option<Vec<Vertex>>,
     bolts: bool,
     flags: bool,
@@ -812,6 +815,79 @@ impl View {
         }
         ensure!(scene::mesh_move(TALK, &points), "Cannot pose the face");
         scene.meshes.push(TALK);
+        scene::show(Some(scene));
+        Ok(())
+    }
+    /// The ring of signs of the page for the name, the name itself and the floor that runs below.
+    pub fn names(&mut self, signs: &[Sign], clock: u32, aspect: f32) -> Result<()> {
+        const RING: u32 = EFFECTS + 44;
+        const FLOOR: u32 = RING + 1;
+        // The most corners the signs can have: the ring's, and a name of the largest sign.
+        const ROOM: usize = 3 * 1500;
+        // (the floor's columns run far past the disc's picture, for a wide display)
+        const ROWS: u32 = 32;
+        const COLUMNS: u32 = 48;
+        const TILES: u32 = 14;
+        if self.signs.is_empty() {
+            let glb = model::open(&crate::read("models/name_entry_letters.glb")?)?;
+            self.signs = model::pieces(&glb, false)?.into_iter().map(|p| (p.points, p.indices)).collect();
+            ensure!(self.signs.len() == 51, "Wrong signs");
+            let sky = crate::png(&crate::read("images/entry_07.png")?)?;
+            ensure!(scene::material(RING, sky.dimensions().into(), Filter::Sharp, &sky), "Cannot load the signs");
+            let tile = crate::png(&crate::read("images/entry_09.png")?)?;
+            // (sharp textures repeat to the sides only, and the floor shows a dozen of them one after another)
+            let tile = image::RgbaImage::from_fn(128, 128 * TILES, |x, y| *tile.get_pixel(x, y % 128));
+            ensure!(scene::material(FLOOR, [128, 128 * TILES], Filter::Sharp, &tile), "Cannot load the floor");
+            let none = vec![Vertex::default(); ROOM];
+            let indices: Vec<_> = (0..ROOM as u32).collect();
+            ensure!(scene::mesh(RING, RING, Surface::Scenery, true, &none, &indices), "Mesh rejected");
+            let none = vec![Vertex::default(); ((ROWS + 1) * (COLUMNS + 1)) as usize];
+            let corner = |n: u32| (n / COLUMNS) * (COLUMNS + 1) + n % COLUMNS;
+            let indices: Vec<_> = (0..ROWS * COLUMNS)
+                .flat_map(|n| [0, COLUMNS + 1, 1, 1, COLUMNS + 1, COLUMNS + 2].map(|k| corner(n) + k))
+                .collect();
+            ensure!(scene::mesh(FLOOR, FLOOR, Surface::Scenery, true, &none, &indices), "Mesh rejected");
+        }
+        let units = (aspect * 0.75).min(1.);
+        // (what lies deeper is that much larger, so that it keeps its place)
+        let spot = |at: Vec2, z: f32| {
+            let units = units * (4000. - z) / 4000.;
+            [(at.x - 256.) * 0.625 * units, (120. - at.y) * units, z]
+        };
+        let mut points = Vec::with_capacity(ROOM);
+        for sign in signs {
+            let (corners, indices) = &self.signs[sign.model];
+            for &i in indices {
+                let v = corners[i as usize];
+                let (at, deep) = (sign.put)(v.pos);
+                // The ring goes dark blue as it goes away.
+                let near = if sign.own { 1. } else { (0.532 / deep - 0.29).clamp(0., 1.) };
+                let tint = if sign.own { Vec3::ONE } else { Vec3::new(1.12, 1.11, 0.87) };
+                let color = (tint * near + Vec3::Z * 0.32 * (1. - near)).extend(1.).into();
+                let z = if sign.own { 100. } else { -100. * deep };
+                points.push(Vertex { pos: spot(at, z), color, ..v });
+            }
+        }
+        ensure!(points.len() <= ROOM, "Too many signs");
+        points.resize(ROOM, Vertex::default());
+        ensure!(scene::mesh_move(RING, &points), "Cannot turn the signs");
+        let mut floor = vec![];
+        for row in 0..=ROWS {
+            for column in 0..=COLUMNS {
+                let at = Vec2::new(-512. + 32. * column as f32, 132. + 4. * row as f32);
+                // Farther away it loses more light, the same of every color.
+                let less = 4.25 * (159. - at.y).max(0.);
+                let light = [16., 33., 107.].map(|v: f32| (1. - less / v).max(0.));
+                let color = Vec3::from(light).extend(1.).into();
+                let [u, v] = crate::names::floor(at.x, at.y, clock);
+                let uv = [u, 1. + v / TILES as f32];
+                floor.push(Vertex { pos: spot(at, -1000.), uv, color, ..Vertex::default() });
+            }
+        }
+        ensure!(scene::mesh_move(FLOOR, &floor), "Cannot move the floor");
+        let mut scene = lined();
+        scene.background = Some([0; 3]);
+        scene.meshes = vec![FLOOR, RING];
         scene::show(Some(scene));
         Ok(())
     }

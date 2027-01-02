@@ -731,7 +731,31 @@ fn every_costume_motion_and_stage() -> Result<()> {
         }
         g.clock = ending::span(g.ending())[2];
         g.tick(&Input::default());
+        // The name goes into both rankings.
+        assert_eq!(g.page, Page::Names);
+        g.draw(size)?;
+        for _ in 0..names::LONGEST {
+            g.tick(&key(Key::Button(2)));
+            g.draw(size)?;
+        }
+        let score = g.arcade_score;
+        g.tick(&key(Key::Start));
         assert_eq!(g.page, Page::Title);
+        assert!(g.saved.ranks.iter().all(|r| r.iter().any(|r| r.name == "AAAAAAAA" && r.unit == hero)), "{score}");
+    }
+    // The records' pages.
+    for shown in 0..3 {
+        g.go(Page::Options);
+        (g.option, g.shown) = (settings::RECORD, shown);
+        g.tick(&key(Key::Start));
+        for page in [0, 1] {
+            assert_eq!(g.page, Page::Record(page));
+            g.draw(size)?;
+            g.tick(&key(Key::Button(2)));
+        }
+        assert_eq!(g.page, Page::Record(0));
+        g.tick(&key(Key::Back));
+        assert_eq!(g.page, Page::Options);
     }
     // A lost one is asked, and can go on.
     g.choose(0);

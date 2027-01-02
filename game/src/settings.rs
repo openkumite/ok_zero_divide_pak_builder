@@ -15,6 +15,7 @@ pub const ITEMS: [&str; 11] = [
     "KEY SETTING",
     "BONUS",
 ];
+pub const LEVELS: [&str; 3] = ["EASY", "NORMAL", "HARD"];
 pub const RECORD: usize = 7;
 pub const EXTRA: usize = 8;
 
@@ -96,7 +97,7 @@ impl Settings {
     pub fn value(self, row: usize) -> String {
         let toggle = |on| if on { "ON" } else { "OFF" };
         match row {
-            0 => ["EASY", "NORMAL", "HARD"][self.difficulty],
+            0 => LEVELS[self.difficulty],
             1 => return self.goal.to_string(),
             2 if self.seconds == 0 => "NO LIMIT",
             2 => return self.seconds.to_string(),
