@@ -5,8 +5,10 @@ mod effects;
 mod ending;
 pub mod fight;
 pub mod model;
+mod names;
 mod party;
 mod player;
+mod records;
 pub mod rules;
 mod settings;
 mod ui;
@@ -15,7 +17,7 @@ mod view;
 use anyhow::{Context, Result, ensure};
 use fight::{Event, Fight, Mode, Phase};
 use kumite_sdk::{self as sdk, Game, Input, Key, MusicFile, SoundFile, TouchButton, TouchPlace, button};
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::f32::consts::FRAC_PI_2;
 use ui::picture;
 
@@ -67,30 +69,6 @@ fn floor(beaten: u16) -> (usize, usize, usize) {
 }
 /// Who waits in each room, from the disc's list. The hero meets a double too.
 const FOES: [usize; ROOMS] = [1, 2, 3, 5, 7, 4, 6, 0, 8, 9];
-
-/// What the game keeps.
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Saved {
-    /// The fastest round in ticks.
-    time: u32,
-    score: u32,
-    count: u32,
-    /// Seconds.
-    played: u32,
-}
-impl Saved {
-    const FILE: &str = "record.json";
-    fn load() -> Self {
-        let first = Self { time: 59 * 60 + 58, score: 0, count: 0, played: 0 };
-        sdk::saved(Self::FILE).and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or(first)
-    }
-    fn save(&mut self) {
-        self.count += 1;
-        if let Ok(data) = serde_json::to_vec(self) {
-            sdk::save(Self::FILE, &data);
-        }
-    }
-}
 
 #[derive(Deserialize)]
 struct Catalog {
@@ -201,6 +179,10 @@ enum Page {
     Battle,
     Gallery,
     Ending,
+    /// The player writes a name for the rankings.
+    Names,
+    /// The ranking or the unit records that the options' row names, and its page.
+    Record(usize),
 }
 
 struct Divide {
@@ -230,7 +212,10 @@ struct Divide {
     tally: [u32; 3],
     /// Which record the options show.
     shown: usize,
-    saved: Saved,
+    /// The unit whose record is read.
+    unit: usize,
+    names: names::Names,
+    saved: records::Saved,
     sounds: effects::Sounds,
     units: image::RgbaImage,
     /// The colours of the two fighters' units as they are shown.
@@ -311,8 +296,28 @@ impl Divide {
             (picture::RED, "systim_06_pal00"),
             (picture::WINNER, "systim_06_pal01"),
             (picture::STONE, "select_05_pal02"),
+            (picture::CAPTIONS, "select_08"),
+            (picture::HEADER, "systim_00_pal14"),
+            (picture::WIDE_BLUE, "systim_02_pal02"),
         ] {
             image(id, name)?;
+        }
+        // The chosen unit of the records shines over its colors.
+        let mut gold = png(&read("images/systim_02_pal03.png")?)?;
+        gold.pixels_mut().flat_map(|p| &mut p.0[..3]).for_each(|v| *v = (f32::from(*v) * 1.6) as u8);
+        ensure!(sdk::texture(picture::WIDE_LIT, gold.dimensions().into(), false, &gold), "Cannot display the font");
+        let cursors = png(&read("images/entry_01_pal00.png")?)?;
+        for (n, colors) in [&[[24, 41, 57], [82, 90, 115]][..], &[[0, 156, 33]], &[[140, 198, 99]]].iter().enumerate() {
+            let mut im = cursors.clone();
+            for p in im.pixels_mut() {
+                let [r, g, b, _] = p.0;
+                p.0 = match colors.contains(&[r, g, b]) {
+                    true if n == 0 => p.0,
+                    true => [255; 4],
+                    false => [0; 4],
+                };
+            }
+            ensure!(sdk::texture(picture::CURSORS + n as u32, [256; 2], false, &im), "Cannot display the cursors");
         }
         for (i, palette) in [5, 6, 7, 8, 9, 12, 11, 10].into_iter().enumerate() {
             image(30 + i as u32, &format!("systim_02_pal{palette:02}"))?;
@@ -387,7 +392,9 @@ impl Divide {
             round_start: 0,
             tally: [0; 3],
             shown: 0,
-            saved: Saved::load(),
+            unit: 0,
+            names: Default::default(),
+            saved: records::Saved::load(),
             sounds: effects::Sounds::load()?,
             units: png(&read("images/units.png")?)?,
             painted: [None; 2],
@@ -408,12 +415,13 @@ impl Divide {
         // The disc's table of which of its tracks an arena has.
         const ARENAS: [usize; 10] = [5, 6, 16, 7, 9, 8, 10, 17, 18, 11];
         let n = match self.page {
-            Page::Title | Page::Options => None,
+            Page::Title | Page::Options | Page::Record(_) => None,
             // It starts a moment after the first picture.
             Page::Battle if self.game.as_ref().is_some_and(|g| g.round == 1 && g.ticks < 23) => None,
             Page::Battle if let Some(speech) = self.game.as_ref().and_then(speech) => speech,
             Page::Battle | Page::Gallery => ARENAS.get(self.stage()).copied(),
             Page::Ending => (self.clock >= ending::span(self.ending())[1]).then_some(19 + self.ending()),
+            Page::Names => (self.clock >= 28).then_some(15),
             _ => Some(14),
         };
         if self.track == Some(n) {
@@ -435,7 +443,7 @@ impl Divide {
         usize::from(self.beaten >> (ROOMS - 1) & 1)
     }
     fn go(&mut self, page: Page) {
-        if page == Page::Title && matches!(self.page, Page::Battle | Page::Ending) {
+        if page == Page::Title && matches!(self.page, Page::Battle | Page::Ending | Page::Names) {
             self.opening = 0;
         }
         if page == Page::Ending
@@ -700,7 +708,6 @@ impl Divide {
                         self.saved.time = took;
                         g.record = Some(took);
                     }
-                    self.saved.score = self.saved.score.max(g.score[who] + g.bonus(who));
                     self.saved.save();
                 }
                 if g.mode == Mode::Arcade {
@@ -733,12 +740,28 @@ impl Divide {
                     return;
                 }
                 if mode == Mode::Arcade && g.boss == Some(1) {
+                    self.arcade_score = g.score[0];
                     self.go(Page::Ending);
                     return;
+                }
+                if mode == Mode::Versus && g.wins.iter().any(|&w| w >= g.goal) {
+                    let winner = (g.wins[0] != g.wins[1]).then(|| usize::from(g.wins[1] > g.wins[0]));
+                    self.saved.fought(self.picks.map(|p| p.id), winner);
+                    self.saved.save();
                 }
                 self.start(mode);
             }
         }
+    }
+    /// After an ending the best write their names, in matches of two points only, as on the disc.
+    fn leave_ending(&mut self) {
+        let ranked = self.saved.places([self.arcade_time, self.arcade_score]).iter().any(Option::is_some);
+        self.names = names::Names::default();
+        self.go(if ranked && self.options.goal == 2 { Page::Names } else { Page::Title });
+    }
+    /// How many units the records name.
+    fn recorded(&self) -> usize {
+        if self.options.bonus { COUNT } else { STANDARD }
     }
     fn roster(&self) -> usize {
         if self.options.bonus || !matches!(self.cursor, 0 | 2) { COUNT } else { STANDARD }
@@ -834,7 +857,11 @@ impl Divide {
                 Key::Left | Key::Right if self.option == settings::EXTRA => {
                     self.extra = cycle(self.extra, by, EXTRAS.len());
                 }
-                _ if self.option == settings::RECORD => self.shown ^= 1,
+                _ if confirm && self.option == settings::RECORD => {
+                    self.unit = 0;
+                    self.go(Page::Record(0));
+                }
+                Key::Left | Key::Right if self.option == settings::RECORD => self.shown = cycle(self.shown, by, 3),
                 _ if confirm || matches!(key, Key::Left | Key::Right) => {
                     let was_playing = self.options.music;
                     self.options.change(self.option, by);
@@ -842,6 +869,22 @@ impl Divide {
                         self.track = None;
                     }
                 }
+                _ => {}
+            },
+            Page::Record(0) if self.shown == 2 => match key {
+                Key::Up | Key::Down => self.unit = cycle(self.unit, by, self.recorded()),
+                _ if back || key == Key::Button(3) => self.go(Page::Options),
+                _ if confirm => self.go(Page::Record(1)),
+                _ => {}
+            },
+            Page::Record(_) if self.shown == 2 => {
+                if confirm || back {
+                    self.go(Page::Record(0));
+                }
+            }
+            Page::Record(page) => match key {
+                _ if back || key == Key::Button(3) => self.go(Page::Options),
+                _ if confirm => self.go(Page::Record(page ^ 1)),
                 _ => {}
             },
             Page::Briefing if self.chosen > 0 => {}
@@ -903,10 +946,10 @@ impl Divide {
             },
             Page::Ending => {
                 if confirm || back {
-                    self.go(Page::Title);
+                    self.leave_ending();
                 }
             }
-            Page::Battle | Page::Party => {}
+            Page::Battle | Page::Party | Page::Names => {}
         }
     }
     fn tick(&mut self, input: &Input) {
@@ -939,9 +982,24 @@ impl Divide {
                 self.chosen += 1;
             }
             if self.page == Page::Ending && self.clock >= ending::span(self.ending())[2] {
-                self.go(Page::Title);
+                self.leave_ending();
             }
-            if let Some(&(_, key)) = input.keys.first() {
+            if self.page == Page::Names {
+                let at = self.names.chosen();
+                let key = input.keys.first().map(|k| k.1);
+                let done = self.names.step(key, input.pads[0]);
+                if matches!(key, Some(Key::Start | Key::Back | Key::Button(_))) {
+                    play(CONFIRM);
+                } else if at != self.names.chosen() {
+                    play(MOVE);
+                }
+                if done {
+                    let values = [self.arcade_time, self.arcade_score];
+                    self.saved.enter(values, &self.names.name, self.picks[0].id, self.options.difficulty);
+                    self.saved.save();
+                    self.go(Page::Title);
+                }
+            } else if let Some(&(_, key)) = input.keys.first() {
                 self.menu(key);
             } else if self.page == Page::Select(0) && self.cursor == 0 && self.chosen == 0 && self.clock >= SELECT_TICKS
             {
@@ -973,7 +1031,8 @@ impl Divide {
         let mut wire = vec![];
         let t = self.clock as f32;
         match self.page {
-            Page::Title | Page::Options | Page::Party => sdk::scene::show(None),
+            Page::Title | Page::Options | Page::Party | Page::Record(_) => sdk::scene::show(None),
+            Page::Names => self.view.names(&self.names.signs(), self.clock, aspect)?,
             Page::Briefing => {
                 wire = self.view.tower(self.beaten, self.room, &self.path, self.clock, aspect)?;
             }

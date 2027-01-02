@@ -44,6 +44,12 @@ pub mod picture {
     pub const UNITS: u32 = 52;
     /// One white dot, as a picture and to take light off what is below.
     pub const WHITE: u32 = 56;
+    /// What the name page's cursors add, then their frames and their words.
+    pub const CURSORS: u32 = 57;
+    pub const CAPTIONS: u32 = 51;
+    pub const HEADER: u32 = 180;
+    pub const WIDE_BLUE: u32 = 181;
+    pub const WIDE_LIT: u32 = 182;
     /// Of the endings: the texts, the picture's parts, the noise and the cards.
     pub const STORY: u32 = 100;
     pub const SCENE: u32 = 130;
@@ -55,6 +61,8 @@ pub mod picture {
     pub const SHADES: u32 = 54;
 }
 use picture as pic;
+/// Under a table's captions.
+const LINE: Color = [206, 0, 0, 255];
 /// The four players'.
 const SEATS: [Color; 4] = [CYAN, GOLD, [131, 240, 122, 255], [255, 138, 196, 255]];
 
@@ -292,7 +300,7 @@ impl Canvas {
             let tint = if g.option == i { FULL_TINT } else { DIM };
             self.font(pic::BLUE, 252. - 8. * name.len() as f32, y, name, tint);
             let (items, chosen): (&[&str], _) = match i {
-                crate::settings::RECORD => (&["TIME", "SCORE"], g.shown),
+                crate::settings::RECORD => (&["TIME", "SCORE", "UNIT"], g.shown),
                 crate::settings::EXTRA => (&crate::EXTRAS, g.extra),
                 _ => {
                     self.font(pic::BLUE, 260., y, &g.options.value(i), tint);
@@ -305,17 +313,123 @@ impl Canvas {
                 x += 8. * (item.len() + 1) as f32;
             }
         }
-        let best = if g.shown == 0 {
-            format!("BEST TIME {}", seconds(g.saved.time))
-        } else {
-            format!("BEST SCORE {}", g.saved.score)
-        };
-        self.font(pic::RUST, 16., 213., &best, FULL_TINT);
+        self.font(pic::RUST, 16., 213., &format!("BEST TIME {}", seconds(g.saved.time)), FULL_TINT);
         self.small(pic::PLAIN, 196., 220., "@:ENTER  [:EXIT", 8., FULL_TINT);
         self.font(pic::GREEN, 388., 196., &format!("SAVE COUNT {:03}", g.saved.count % 1000), FULL_TINT);
         let t = g.saved.played;
         let text = format!("PLAY TIME {:03}:{:02}'{:02}", t / 3600 % 1000, t / 60 % 60, t % 60);
         self.font(pic::GREEN, 348., 213., &text, FULL_TINT);
+    }
+    /// A page of the records under its heading, the sheet's `row`th.
+    fn heading(&mut self, row: usize, x: f32, under: &str) {
+        self.board();
+        self.piece(4, [0., 24. * row as f32, 256., 24.], [129., 16., 256., 24.], FULL_TINT);
+        self.small(pic::PLAIN, x, 40., under, 8., FULL_TINT);
+    }
+    /// The captions of a table: each one's column and row on the disc's sheet, and its place.
+    fn captions(&mut self, y: f32, all: &[(f32, f32, f32)]) {
+        for &(column, row, x) in all {
+            self.piece(pic::CAPTIONS, [40. * column, 16. * row, 40., 16.], [x, y, 40., 16.], FULL_TINT);
+        }
+    }
+    /// The best of the tower, eight to a page.
+    fn ranking(&mut self, g: &Divide, page: usize) {
+        self.heading(1 + g.shown, 185., "MATCH POINT 2 ONLY");
+        self.captions(
+            51.,
+            &[(0., 0., 16.), (0., 1. + g.shown as f32, 65.), (0., 3., 208.), (0., 4., 353.), (0., 5., 433.)],
+        );
+        self.fill([16., 64., 481., 1.], LINE);
+        for (i, r) in g.saved.ranks[g.shown].iter().enumerate().skip(8 * page).take(8) {
+            let y = 66. + 18. * (i % 8) as f32;
+            let value = if g.shown == 0 { clock(r.value) } else { r.value.to_string() };
+            self.big(pic::WIDE, 16., y, &format!("{:>2}", i + 1), [223, 223, 223, 255]);
+            self.big(pic::WIDE, 192. - 16. * value.len() as f32, y, &value, [223, 223, 223, 255]);
+            self.big(pic::WIDE, 208., y, &r.name, [223, 223, 223, 255]);
+            self.font(pic::BLUE, 352., y, NAMES[r.unit], [223, 223, 223, 255]);
+            self.font(pic::BLUE, 432., y, crate::settings::LEVELS[r.level], [223, 223, 223, 255]);
+        }
+        self.small(pic::PLAIN, 196., 220., "@:NEXT   [:EXIT", 7., FULL_TINT);
+    }
+    fn units(&mut self, g: &Divide, page: usize) {
+        if page == 0 {
+            self.heading(5, 0., "");
+            for (i, name) in NAMES.iter().enumerate().take(g.recorded()) {
+                let at = [208. + 128. * (i / 8) as f32, 64. + 16. * (i % 8) as f32];
+                let (font, tint) = if g.unit == i { (pic::WIDE_LIT, FULL_TINT) } else { (pic::WIDE_GOLD, DIM) };
+                self.big(font, at[0], at[1], name, tint);
+            }
+            self.small(pic::PLAIN, 196., 220., "@:ENTER  [:EXIT", 7., FULL_TINT);
+            return;
+        }
+        self.heading(5, 208., "V.S. PLAY ONLY");
+        let (unit, at) = (&g.saved.units[g.unit], [33., 40., 96., 80.]);
+        self.piece(pic::BOARD + g.clock / 3 % 14, [0., 0., 256., 256.], at, [107, 107, 107, 255]);
+        self.piece(11 + g.unit as u32, [0., 0., 256., 256.], at, FULL_TINT);
+        self.big(pic::WIDE_GREEN, 160., 56., NAMES[g.unit], FULL_TINT);
+        for (i, (text, n)) in
+            [("TOTAL USE COUNT", unit.used), ("MAX BEAT COUNT", unit.beats[1])].into_iter().enumerate()
+        {
+            let y = 80. + 16. * i as f32;
+            for (i, b) in format!("{text:<16}...").chars().enumerate() {
+                self.font(pic::BLUE, 160. + 9. * i as f32, y, b.encode_utf8(&mut [0; 4]), FULL_TINT);
+            }
+            self.font(pic::BLUE, 340., y, &format!("{n:>5}"), FULL_TINT);
+        }
+        for side in [0., 248.] {
+            self.captions(
+                122.,
+                &[(0., 3., 16. + side), (1., 0., 131. + side), (1., 1., 175. + side), (1., 2., 217. + side)],
+            );
+            self.fill([16. + side, 134., 233., 1.], LINE);
+        }
+        for (i, name) in NAMES.iter().enumerate().take(g.recorded()) {
+            let (x, y) = (16. + 248. * (i % 2) as f32, 136. + 16. * (i / 2) as f32);
+            self.big(pic::WIDE_BLUE, x, y, name, FULL_TINT);
+            for (n, count) in unit.against[i].into_iter().enumerate() {
+                self.font(pic::BLUE, x + 106. + 45. * n as f32, y, &format!("{count:>4}"), FULL_TINT);
+            }
+        }
+        self.small(pic::PLAIN, 336., 224., "PRESS BUTTON TO EXIT", 8., FULL_TINT);
+    }
+    /// The page for the name. Its ring and its floor are behind this.
+    fn names(&mut self, g: &Divide) {
+        for (i, b) in "INPUT YOUR NAME".bytes().enumerate().filter(|(_, b)| *b != b' ') {
+            let n = b - b'A' + 2;
+            let src = [f32::from(n % 8) * 32., 128. + f32::from(n / 8) * 32., 32., 32.];
+            self.piece(pic::HEADER, src, [16. + 32. * i as f32, 16., 32., 32.], FULL_TINT);
+        }
+        let values = [g.arcade_time, g.arcade_score];
+        for (i, place) in g.saved.places(values).into_iter().enumerate() {
+            let (y, n) = (64. + 20. * i as f32, place.map(|n| n + 1));
+            let value = if i == 0 { clock(values[0]) } else { values[1].to_string() };
+            self.big(pic::WIDE, 104., y, ["TIME", "SCORE"][i], FULL_TINT);
+            self.big(pic::WIDE, 328. - 16. * value.len() as f32, y, &value, FULL_TINT);
+            if let Some(n) = n {
+                let end = ["TH", "ST", "ND", "RD"][if n < 4 { n } else { 0 }];
+                self.big(pic::WIDE, 344., y, &format!("{n:>2}{end}"), FULL_TINT);
+            }
+        }
+        let glow = crate::names::glow(g.clock) as u8;
+        let tints = [
+            FULL_TINT,
+            [0, 156 - 9 * glow, 33 - (8 * glow).min(33), 255],
+            [140 + 10 * glow, 198 - 5 * glow, 99 - 6 * glow, 255],
+        ];
+        let word = (g.names.name.len() < crate::names::LONGEST).then_some(64. + 48.4 * g.names.name.len() as f32);
+        for (n, tint) in tints.into_iter().enumerate() {
+            let texture = pic::CURSORS + n as u32;
+            for (src, at) in [([0., 0., 80., 48.], Some([216., 184.])), ([80., 0., 40., 36.], word.map(|x| [x, 120.]))]
+            {
+                let Some([x, y]) = at else { continue };
+                let (at, from) = (self.spot([x, y, src[2], src[3]]), src.map(|v| v / 256.));
+                self.list.push(if n == 0 {
+                    Draw::Light { texture, at, from, tint: [255; 3] }
+                } else {
+                    Draw::Image { texture, at, from, tint }
+                });
+            }
+        }
     }
     /// The circuit runs on past the disc's picture.
     fn circuit(&mut self, [x, y, w, h]: [f32; 4]) {
@@ -989,6 +1103,9 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>, wir
     match g.page {
         Page::Title => s.title(g),
         Page::Options => s.options(g),
+        Page::Names => s.names(g),
+        Page::Record(page) if g.shown == 2 => s.units(g, page),
+        Page::Record(page) => s.ranking(g, page),
         Page::Duel => s.select(g, 0),
         Page::Party => s.party(g),
         Page::Briefing => s.map(g, wire),
