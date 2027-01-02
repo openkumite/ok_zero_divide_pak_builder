@@ -691,7 +691,7 @@ impl View {
         if let (Some((n, _)), Some(boss)) = (f.opening(), f.boss) {
             let way = ARRIVALS[boss];
             let [turn, away, high] = arrival(way, f32::from(n) / 60.);
-            let orbit = Vec2::from_angle(angle + turn.to_radians()).rotate(axis.perp());
+            let orbit = Vec2::from_angle(angle + turn.to_radians() * [1., -1.][f.seat]).rotate(axis.perp());
             let eye = xyz(mid + orbit * away * distance / way[way.len() - 1][2], high);
             return self.show(eye, xyz(mid, center), at, shot.ticks);
         }
@@ -920,6 +920,7 @@ impl View {
     /// The solids of the tower's map. Returns the lines of the frame around the chosen room, in the disc's dots.
     pub fn tower(
         &mut self,
+        seat: usize,
         beaten: u16,
         room: usize,
         path: &[usize],
@@ -971,7 +972,8 @@ impl View {
             * Quat::from_rotation_x(0.17)
             * Quat::from_rotation_z(0.056);
         put(0, face, Vec3::new(198., 53., 0.), Quat::IDENTITY, 43., Vec3::ONE)?;
-        put(11, solid, PORT, turned, SOLID, BEATEN)?;
+        let beat = [BEATEN, Vec3::X][seat];
+        put(11, solid, PORT, turned, SOLID, beat)?;
         let (level, ..) = crate::floor(beaten);
         let mut wire = vec![];
         let mut places = vec![];
@@ -984,7 +986,7 @@ impl View {
                 let mut at = Vec3::new(293. + radius * sin, y + deep * cos, radius * 0.625 * cos);
                 let (mut size, mut color) = (SOLID, if floor == level { Vec3::ONE } else { GREY });
                 if beaten >> n & 1 == 1 {
-                    color = BEATEN;
+                    color = beat;
                 }
                 // Before the last boss the fourth level goes away, and something large comes down.
                 if last && floor == level - 1 {

@@ -32,6 +32,10 @@ const EXTRAS: [&str; 5] = ["MULTI", "CPU", "TRAIN", "MOTION", "ALL"];
 /// The boxes' choices in a match.
 const PAUSE: [&str; 3] = ["EXIT", "UNIT CHANGE", "RESET"];
 const OVER: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "RESET"];
+/// For who lost the tower to the other.
+const CONTEST: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "GIVE UP"];
+/// How long a new challenger is announced.
+const COMES: u32 = 80;
 const STANDARD: usize = 8;
 const SELECT_TICKS: u32 = 99 * 60;
 /// From the last choice to what comes next: the row leaves, then the data show.
@@ -218,6 +222,14 @@ struct Divide {
     /// The unit whose record is read.
     unit: usize,
     names: names::Names,
+    /// Who of the two is in the tower, and how many challengers they have beaten in a row.
+    seat: usize,
+    beats: u32,
+    /// A match for the tower is on.
+    contest: bool,
+    /// How long a challenger has been choosing, and whom.
+    join: Option<u32>,
+    rival: Pick,
     shelf: reel::Shelf,
     /// The round that is fought, and the last one that ended.
     reel: Option<reel::Reel>,
@@ -408,6 +420,11 @@ impl Divide {
             shown: 0,
             unit: 0,
             names: Default::default(),
+            seat: 0,
+            beats: 0,
+            contest: false,
+            join: None,
+            rival: DEFAULTS[0],
             shelf: reel::Shelf::load(),
             reel: None,
             last: None,
@@ -478,7 +495,8 @@ impl Divide {
         self.pause_choice = 0;
         self.chosen = 0;
         self.entered = 0;
-        (self.show, self.reel, self.saving) = (None, None, None);
+        (self.show, self.reel, self.saving, self.join) = (None, None, None, None);
+        self.contest &= page != Page::Title;
         if !matches!(page, Page::Battle | Page::Briefing) {
             self.game = None;
             self.locked = [false; 2];
@@ -489,11 +507,11 @@ impl Divide {
     }
     fn start(&mut self, mode: Mode) {
         if mode == Mode::Arcade {
-            self.picks[1] = Pick { id: self.foe(), costume: 0 };
-            self.arena = HOMES[self.picks[1].id];
+            self.picks[1 - self.seat] = Pick { id: self.foe(), costume: 0 };
+            self.arena = HOMES[self.foe()];
         }
         if self.picks[0] == self.picks[1] {
-            self.picks[1].costume ^= 1;
+            self.picks[1 - self.seat].costume ^= 1;
         }
         let mut game = match Fight::new(mode, self.picks.map(|p| p.id)) {
             Ok(game) => game,
@@ -512,7 +530,8 @@ impl Divide {
         game.camera = self.options.camera;
         game.set_handicap(self.options.health);
         if mode == Mode::Arcade {
-            game.score[0] = self.arcade_score;
+            game.seat = self.seat;
+            game.score[self.seat] = self.arcade_score;
             if self.room >= ROOMS - 2 {
                 game.meet(self.room + 2 - ROOMS);
             }
@@ -524,7 +543,8 @@ impl Divide {
             Mode::Versus | Mode::Party => 2,
             Mode::Practice => 3,
         };
-        sdk::share_keyboard(mode == Mode::Versus);
+        // (who joins the tower has a pad, and the other keeps the keys)
+        sdk::share_keyboard(mode == Mode::Versus && !self.contest);
         self.go(Page::Battle);
     }
     /// Who waits in the chosen room.
@@ -536,6 +556,12 @@ impl Divide {
     }
     fn label(&self) -> &'static str {
         ["", "VS CPU", "", "TRAINING", "MOTION"][self.cursor]
+    }
+    /// Another player may come in.
+    fn welcome(&self) -> bool {
+        self.game
+            .as_ref()
+            .is_some_and(|g| g.mode == Mode::Arcade && !g.paused && !matches!(g.phase, Phase::Ready(_)) && !self.asks())
     }
     fn blink(&self) -> bool {
         self.game.as_ref().is_some_and(|g| g.ticks / 32 % 2 == 0)
@@ -553,7 +579,7 @@ impl Divide {
     /// From the map to the next fight of the arcade.
     fn tower(&mut self) {
         let (_, first, _) = floor(self.beaten);
-        self.room = first;
+        (self.room, self.cursor, self.contest) = (first, 0, false);
         if self.beaten >> first & 1 != 0 {
             self.turn(1);
         }
@@ -563,10 +589,14 @@ impl Divide {
         self.game.as_ref().is_some_and(|g| g.mode == Mode::Arcade)
     }
     fn pause_items(&self) -> &'static [&'static str] {
-        if self.short() { &["EXIT", "RESET"] } else { &PAUSE }
+        if self.short() || self.contest { &["EXIT", "RESET"] } else { &PAUSE }
     }
     fn over_items(&self) -> &'static [&'static str] {
-        if self.short() { &["CONTINUE", "RESET"] } else { &OVER }
+        match () {
+            _ if self.contest => &CONTEST,
+            _ if self.short() => &["CONTINUE", "RESET"],
+            _ => &OVER,
+        }
     }
     /// The match of two is over, and the game asks what comes next.
     fn asks(&self) -> bool {
@@ -633,6 +663,40 @@ impl Divide {
         }
         self.start(if demo { Mode::Demo } else { Mode::Solo });
     }
+    /// Another player comes into the tower: the fight waits until they have chosen.
+    fn joining(&mut self, n: u32, input: &Input) {
+        self.join = Some(n + 1);
+        let side = 1 - self.seat;
+        if input.keys.iter().any(|k| k.1 == Key::Back) {
+            self.join = None;
+            return;
+        }
+        let Some(&(_, key)) = input.keys.iter().find(|k| usize::from(k.0) == side && n >= COMES) else { return };
+        let count = self.roster();
+        match key {
+            Key::Left | Key::Right => {
+                self.rival.id = cycle(self.rival.id, if key == Key::Left { -1 } else { 1 }, count);
+                play(MOVE);
+            }
+            Key::Up | Key::Down | Key::Button(0 | 1) => {
+                self.rival.costume ^= 1;
+                play(MOVE);
+            }
+            _ => {
+                play(CONFIRM);
+                let Some(g) = &self.game else { return };
+                let (score, clock) = (g.score[self.seat], g.clock);
+                let first = !self.contest;
+                self.contest = true;
+                self.picks[side] = self.rival;
+                self.arena = (g.seed ^ clock) as usize % STANDARD;
+                self.start(Mode::Versus);
+                if let Some(g) = self.game.as_mut().filter(|_| first) {
+                    (g.score[self.seat], g.clock) = (score, clock);
+                }
+            }
+        }
+    }
     /// A key in one of the boxes.
     fn ask(&mut self, key: Key, items: &[&str]) {
         match key {
@@ -651,9 +715,13 @@ impl Divide {
                     }
                     "CONTINUE" => {
                         let mode = g.mode;
-                        self.tally[2] += 1;
+                        if !self.contest {
+                            self.tally[2] += 1;
+                        }
                         self.start(mode);
                     }
+                    "UNIT CHANGE" if self.contest => self.join = Some(COMES),
+                    "GIVE UP" => self.tower(),
                     "UNIT CHANGE" => {
                         let page = match g.mode {
                             Mode::Versus => Page::Duel,
@@ -724,6 +792,14 @@ impl Divide {
             }
             return;
         }
+        if let Some(n) = self.join {
+            return self.joining(n, input);
+        }
+        if self.welcome() && input.keys.contains(&(1 - self.seat as u8, Key::Start)) {
+            play(CONFIRM);
+            self.join = Some(0);
+            return;
+        }
         let Some(g) = &mut self.game else { return };
         if g.paused
             && let Some(&(_, key)) = input.keys.first()
@@ -750,15 +826,20 @@ impl Divide {
             }
         }
         if self.asks()
-            && let Some(&(_, key)) = input.keys.first()
+            // Who lost the tower decides.
+            && let Some(&(_, key)) = input.keys.iter().find(|k| !self.contest || usize::from(k.0) != self.seat)
             && key != Key::Button(1)
         {
             self.ask(key, self.over_items());
             return;
         }
+        let waits = self.contest && self.asks();
         let Some(g) = &mut self.game else { return };
         let paused = g.paused;
         let mut mapped = input.clone();
+        if waits {
+            mapped.keys.clear();
+        }
         mapped.pads = mapped.pads.map(|p| self.options.buttons(p));
         if matches!(g.phase, Phase::Ready(_)) {
             self.round_start = g.clock;
@@ -766,8 +847,23 @@ impl Divide {
         if g.ticks == 0 && matches!(g.mode, Mode::Arcade | Mode::Solo | Mode::Versus) {
             self.reel = Some(reel::Reel::new(g, self.picks, self.arena));
         }
-        let ticks = g.ticks;
+        let (ticks, playing) = (g.ticks, g.phase == Phase::Play);
         let event = g.tick(&mapped);
+        if playing && g.phase != Phase::Play && g.mode == Mode::Versus && g.finished() {
+            let winner = (g.wins[0] != g.wins[1]).then(|| usize::from(g.wins[1] > g.wins[0]));
+            self.saved.fought(self.picks.map(|p| p.id), winner);
+            self.saved.save();
+            if let Some(w) = winner.filter(|_| self.contest) {
+                if w != self.seat {
+                    // The tower starts anew for who takes it.
+                    (self.seat, self.beats, self.beaten) = (w, 0, 0);
+                    self.path.clear();
+                    (self.arcade_score, self.arcade_time, self.tally) = (0, 0, [0; 3]);
+                }
+                self.beats += 1;
+                self.rival = self.picks[1 - w];
+            }
+        }
         if let Some(reel) = &mut self.reel
             && g.ticks == ticks + 1
         {
@@ -799,7 +895,7 @@ impl Divide {
             Event::Finish(who) => {
                 let took = g.clock - self.round_start;
                 self.saved.played += took / 60;
-                let human = who == 0 || g.mode == Mode::Versus;
+                let human = who == g.seat || g.mode == Mode::Versus;
                 if human && !matches!(g.mode, Mode::Demo | Mode::Party) {
                     // A ring out is no record.
                     if took < self.saved.time && !g.ring_out {
@@ -809,7 +905,7 @@ impl Divide {
                     self.saved.save();
                 }
                 if g.mode == Mode::Arcade {
-                    self.tally[usize::from(who != 0)] += 1;
+                    self.tally[usize::from(who != g.seat)] += 1;
                     self.arcade_time += took;
                 }
             }
@@ -825,8 +921,8 @@ impl Divide {
                     self.go(Page::Party);
                     return;
                 }
-                if mode == Mode::Arcade && g.wins[0] == g.goal && !g.lost() {
-                    self.arcade_score = g.score[0];
+                if mode == Mode::Arcade && g.wins[g.seat] == g.goal && !g.lost() {
+                    self.arcade_score = g.score[g.seat];
                     self.beaten |= 1 << self.room;
                     self.path.push(self.room);
                     let hidden = self.room == ROOMS - 2 && self.tally[1..] == [0; 2];
@@ -838,14 +934,9 @@ impl Divide {
                     return;
                 }
                 if mode == Mode::Arcade && g.boss == Some(1) {
-                    self.arcade_score = g.score[0];
+                    self.arcade_score = g.score[g.seat];
                     self.go(Page::Ending);
                     return;
-                }
-                if mode == Mode::Versus && g.wins.iter().any(|&w| w >= g.goal) {
-                    let winner = (g.wins[0] != g.wins[1]).then(|| usize::from(g.wins[1] > g.wins[0]));
-                    self.saved.fought(self.picks.map(|p| p.id), winner);
-                    self.saved.save();
                 }
                 self.start(mode);
             }
@@ -866,6 +957,7 @@ impl Divide {
     }
     fn choose(&mut self, mode: usize) {
         self.cursor = mode;
+        (self.seat, self.beats, self.contest) = (0, 0, false);
         self.beaten = 0;
         self.path.clear();
         (self.arcade_score, self.arcade_time, self.tally) = (0, 0, [0; 3]);
@@ -1095,7 +1187,7 @@ impl Divide {
             if self.page == Page::Names {
                 let at = self.names.chosen();
                 let key = input.keys.first().map(|k| k.1);
-                let done = self.names.step(key, input.pads[0]);
+                let done = self.names.step(key, input.pads[self.seat]);
                 if matches!(key, Some(Key::Start | Key::Back | Key::Button(_))) {
                     play(CONFIRM);
                 } else if at != self.names.chosen() {
@@ -1103,7 +1195,7 @@ impl Divide {
                 }
                 if done {
                     let values = [self.arcade_time, self.arcade_score];
-                    self.saved.enter(values, &self.names.name, self.picks[0].id, self.options.difficulty);
+                    self.saved.enter(values, &self.names.name, self.picks[self.seat].id, self.options.difficulty);
                     self.saved.save();
                     self.go(Page::Title);
                 }
@@ -1146,7 +1238,7 @@ impl Divide {
             Page::Title | Page::Options | Page::Party | Page::Record(_) | Page::Reels => sdk::scene::show(None),
             Page::Names => self.view.names(&self.names.signs(), self.clock, aspect)?,
             Page::Briefing => {
-                wire = self.view.tower(self.beaten, self.room, &self.path, self.clock, aspect)?;
+                wire = self.view.tower(self.seat, self.beaten, self.room, &self.path, self.clock, aspect)?;
             }
             Page::Duel => self.view.portraits(
                 &self.data,

@@ -219,6 +219,8 @@ pub struct Fight {
     pub edge: f32,
     pub camera: crate::settings::Camera,
     pub health: [u8; 2],
+    /// Which of the two plays against the computer.
+    pub seat: usize,
     /// A question keeps the end of the round.
     pub hold: bool,
     /// From where it is seen, and for how long, when not from the side.
@@ -414,6 +416,7 @@ impl Fight {
             edge: EDGE,
             camera: Default::default(),
             health: [100; 2],
+            seat: 0,
             hold: false,
             angle: None,
             paused: false,
@@ -1185,6 +1188,7 @@ impl Fight {
         next.set_handicap(self.health);
         next.dummy = self.dummy;
         next.boss = self.boss;
+        next.seat = self.seat;
         if next_round {
             next.wins = self.wins.clone();
             next.score = self.score;
@@ -1349,7 +1353,7 @@ impl Fight {
     }
     /// The arcade is over, if nobody continues.
     pub fn lost(&self) -> bool {
-        self.mode == Mode::Arcade && self.boss != Some(1) && self.wins[1] == self.goal
+        self.mode == Mode::Arcade && self.boss != Some(1) && self.wins[1 - self.seat] == self.goal
     }
     /// Lets a boss open the match with its speech.
     pub fn meet(&mut self, boss: usize) {
@@ -1364,7 +1368,7 @@ impl Fight {
     }
     /// When the beaten boss starts to speak, and when it is through.
     pub fn last_words(&self) -> Option<[u16; 2]> {
-        let [_, from, to] = SPEECH[self.boss.filter(|_| self.wins[0] == self.goal)?];
+        let [_, from, to] = SPEECH[self.boss.filter(|_| self.wins[self.seat] == self.goal)?];
         Some([from, to])
     }
     /// How large the last boss is while it says farewell: it swells, then falls into nothing.
@@ -1466,7 +1470,7 @@ impl Fight {
         }
         let computer = match self.mode {
             Mode::Demo => true,
-            Mode::Solo | Mode::Arcade => i == 1,
+            Mode::Solo | Mode::Arcade => i != self.seat,
             Mode::Party => i >= self.humans,
             Mode::Versus | Mode::Practice => false,
         };
