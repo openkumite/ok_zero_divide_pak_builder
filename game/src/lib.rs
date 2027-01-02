@@ -630,8 +630,10 @@ impl Divide {
             Event::Finish(who) => {
                 let took = g.clock - self.round_start;
                 self.saved.played += took / 60;
-                if who == 0 && !matches!(g.mode, Mode::Demo | Mode::Party) {
-                    if took < self.saved.time {
+                let human = who == 0 || g.mode == Mode::Versus;
+                if human && !matches!(g.mode, Mode::Demo | Mode::Party) {
+                    // A ring out is no record.
+                    if took < self.saved.time && !g.ring_out {
                         self.saved.time = took;
                         g.record = Some(took);
                     }
