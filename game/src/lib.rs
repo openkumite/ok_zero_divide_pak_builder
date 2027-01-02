@@ -340,9 +340,8 @@ impl Divide {
         // The score's first zeros add a quarter of their light: the brighter a dot, the more it covers.
         let mut faint = png(&read("images/systim_00_pal03.png")?)?;
         for p in faint.pixels_mut().filter(|p| p[3] != 0) {
-            let most = p.0[..3].iter().copied().max().unwrap_or(0).max(1);
-            p.0[..3].iter_mut().for_each(|v| *v = (u16::from(*v) * 255 / u16::from(most)) as u8);
-            p[3] = most / 2;
+            let most = p.0[..3].iter().copied().max().unwrap_or(0);
+            p.0 = [255, 255, 255, most / 2];
         }
         ensure!(sdk::texture(picture::FAINT, faint.dimensions().into(), false, &faint), "Cannot display the font");
         // The chosen unit of the records shines over its colors.

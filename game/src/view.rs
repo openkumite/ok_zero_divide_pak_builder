@@ -223,6 +223,10 @@ fn arrival(way: &[[f32; 4]], t: f32) -> [f32; 3] {
     })
 }
 
+/// The red behind the ninth arena: it comes and goes in steps of eight.
+pub fn ember(tick: u32) -> u8 {
+    (27 - (tick % 54).abs_diff(27)) as u8 & !7
+}
 /// Where a round's winner is seen from: how far to the side of where they look, how far away and how high.
 pub fn spot(clock: u32) -> [f32; 3] {
     let part = |n: u32| ((clock + 1).wrapping_mul(n) >> 16) as f32 / 65535.;
@@ -373,6 +377,9 @@ impl View {
             10 => (0.71, [0.73, 0.86, 0.85]),
             _ => (0.65, [0.9; 3]),
         };
+        if arena == Some(9) {
+            s.background = Some([ember(tick), 0, 0]);
+        }
         s.ambient = [shade; 3];
         s.lights[0].color = [0.; 3];
         // (not the first: that one casts shadows of its own)
@@ -639,17 +646,13 @@ impl View {
         let phase = if f.progress().is_some() { Phase::Play } else { f.phase };
         let fallen = shot.players.iter().position(|p| p.out);
         if let (Some(i), Phase::Result(n)) = (fallen, phase)
-            && n < fight::CUT
+            && (n < fight::CUT || shot.players.iter().any(|p| p.sunk < 0.))
         {
             // From outside the ring, after the one who falls.
             let p = &shot.players[i];
             return self.show(fight::seen(at[i], p.push), xyz(at[i], p.placed(shot.mix).1), at, shot.ticks);
         }
-        if let (Some(i), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
-            if shot.players[w].sunk < 0. {
-                let down = shot.players[w].placed(shot.mix).1;
-                return self.show(fight::seen(at[w], shot.players[i].push), xyz(at[w], down), at, shot.ticks);
-            }
+        if let (Some(_), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
             let eye = at[w] + crate::player::facing(shot.players[w].heading) * 2.3;
             return self.show(xyz(eye, 1.35), xyz(at[w], 0.98), at, shot.ticks);
         }

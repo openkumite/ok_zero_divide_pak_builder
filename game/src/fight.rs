@@ -909,9 +909,28 @@ impl Fight {
         if p.pos.abs().max_element() < edge || p.ledge.is_some() || p.out {
             return;
         }
-        // XTAL rolls on and follows the one it knocked out, its round won.
-        if gone && !playing && p.fighter == 9 && p.hp >= 0 {
+        // Carried on by its blow, the winner follows the one it knocked out.
+        if gone && !playing && p.hp >= 0 {
+            if p.sunk == self.ground {
+                return;
+            }
+            // (XTAL stays upright and raises no dust)
+            let falls = p.fighter != 9;
+            let first = p.sunk == 0.;
             p.sunk = (p.sunk - (16. * -p.sunk).sqrt() - 4.).max(self.ground);
+            if first {
+                p.push = heading(p.pos);
+            }
+            p.pos += facing(p.push) * 16. * UNIT;
+            if falls && p.sunk == self.ground {
+                let at = Vec3::new(p.pos.x, self.ground * UNIT, p.pos.y);
+                self.effects.land(at, seen(p.pos, p.push));
+                self.heard.push(effects::FELLED);
+            }
+            if first && falls {
+                let id = if p.away { 0x43 } else { 0x42 };
+                self.ring().start(i, id);
+            }
             return;
         }
         if self.mode == Mode::Practice || (!playing && p.hp >= 0) {
@@ -1397,7 +1416,8 @@ impl Fight {
         let won: Vec<_> = self.live().into_iter().enumerate().filter_map(|(i, l)| l.then_some(i)).collect();
         let free = |&i: &usize| {
             let p = &self.players[i];
-            p.grounded() && p.ledge.is_none() && self.rules[i].get(p.id).is_some_and(|m| m.kind() & 1 != 0)
+            p.sunk < 0.
+                || p.grounded() && p.ledge.is_none() && self.rules[i].get(p.id).is_some_and(|m| m.kind() & 1 != 0)
         };
         self.late += 1;
         let early = self.timeout() && self.late <= 15;
@@ -1424,8 +1444,10 @@ impl Fight {
         let lost = self.timeout() && self.winner().is_some_and(|w| w != self.side(i));
         let p = &self.players[i];
         if p.out {
-            // It is whole until it lies at the bottom, and stays so with life left.
-            return (p.hp < 0).then_some(if p.height > self.ground {
+            // It is whole until it lies at the bottom, and stays so if no blow sent it there.
+            // shortcut: who was hit before and jumps off dissolves too, until a recording shows that case.
+            let whole = self.health.get(i).map_or(FULL, |&percent| FULL * i32::from(percent) / 100);
+            return (p.hp < whole).then_some(if p.height > self.ground {
                 0
             } else {
                 LANDED + p.rest.min(200) * 2 + (self.ticks % 2) as u16
