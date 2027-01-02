@@ -84,7 +84,7 @@ impl Cpu {
             self.wait -= 1;
             return self.hold;
         }
-        let edge = me.pos.abs().max_element() > crate::player::EDGE - 2.;
+        let edge = me.pos.abs().max_element() > ring.edge - 2.;
         if me.away {
             return self.keep(BACK, 1);
         }

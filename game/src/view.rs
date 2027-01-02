@@ -1,6 +1,6 @@
 //! Only the displayed stage and the active costumes stay resident.
 use crate::{
-    Catalog, Pick,
+    Catalog, Pick, ROOMS,
     effects::Sheet,
     fight::{self, Fight, Phase, READY, SET, Snapshot},
     model::{self, Look, Model},
@@ -33,8 +33,31 @@ fn overhang(p: &Player, mix: f32) -> f32 {
 
 /// The map's solids: twelve flat sides of five corners, from the middle of the solid to a corner.
 const SOLID: f32 = 14.;
+/// Where the way through the tower starts, and the color of what is beaten.
+const PORT: Vec3 = Vec3::new(293., 208., 0.);
+const BEATEN: Vec3 = Vec3::new(0., 0., 1.);
+/// What is not reached yet.
+const GREY: Vec3 = Vec3::splat(0.29);
+/// The rings' degrees when the map comes, and how many they turn back in a second.
+const TURN: [f32; 2] = [85., 26.37];
+/// The lines' number among `backs`.
+const WAY: u32 = 99;
 /// The disc squeezes the map's models a little.
 const SLIM: f32 = 0.93;
+/// A mesh of the menus.
+fn flat(file: &str) -> Result<(Vec<Vertex>, Vec<u32>)> {
+    let glb = model::open(&crate::read(&format!("models/{file}.glb"))?)?;
+    let piece = model::pieces(&glb, false)?.pop().with_context(|| format!("Empty {file}"))?;
+    Ok((piece.points, piece.indices))
+}
+/// A scene where one unit is one line of the disc's picture.
+fn lined() -> Scene {
+    Scene { clip: [3000., 6000.], ..Scene::new([0., 0., 4000.], [0.; 3], 2. * (120f32 / 4000.).atan()) }
+}
+/// A color under the menus' one lamp.
+fn lit(normal: Vec3, color: Vec3) -> [f32; 4] {
+    (color * (0.44 + 0.98 * normal.dot(Vec3::new(-0.43, 0.76, 0.49)).max(0.))).min(Vec3::ONE).extend(1.).into()
+}
 fn solid() -> (Vec<Vertex>, Vec<u32>) {
     let long = (1. + 5f32.sqrt()) * 0.5;
     let mut corners = vec![];
@@ -107,6 +130,74 @@ const OPENINGS: [[Vec3; 2]; 4] = [
     [Vec3::new(34., 5., 80.), Vec3::new(-12., 17., 0.)],
 ];
 
+/// The camera's way while a boss speaks: seconds, degrees around the two from its usual side to the boss's, metres
+/// away and above the floor. It ends at the usual place.
+const ARRIVALS: [&[[f32; 4]]; 2] = [
+    &[
+        [0., 0., 30., 3.],
+        [0.5, -4., 24.5, 2.8],
+        [1.1, -8., 20., 2.5],
+        [2.1, -24., 16.5, 2.2],
+        [4.1, -84., 14.4, 1.9],
+        [6.1, -142., 14., 1.9],
+        [8.1, -206., 14., 1.9],
+        [10.1, -262., 14., 1.9],
+        [10.9, -271., 12.8, 1.9],
+        [11.3, -276., 11.6, 1.8],
+        [11.8, -284., 9., 1.6],
+        [12.6, -300., 5.1, 1.4],
+        [14.1, -340., 3.8, 1.2],
+        [16.2, -360., 3.59, 1.17],
+    ],
+    &[
+        [0., -150., 31., -18.],
+        [3., -140., 27., -16.],
+        [6., -120., 20., -12.],
+        [8., -105., 13.5, -7.5],
+        [8.6, -97., 9.5, -5.3],
+        [9.15, -90., 6.5, -3.5],
+        [9.65, -60., 4.2, -1.5],
+        [10.15, -15., 3.4, 0.3],
+        [10.65, 50., 5.6, -0.4],
+        [11.15, 75., 10.5, -0.5],
+        [12.15, 90., 16.5, 0.],
+        [13.15, 98., 18.5, 0.4],
+        [14.15, 105., 19.5, 0.7],
+        [15.15, 112., 18.5, 1.],
+        [16.15, 125., 16.5, 1.3],
+        [17.15, 150., 13., 1.6],
+        [18.15, 178., 9.5, 1.8],
+        [19.15, 217., 6., 1.7],
+        [19.65, 228., 4.9, 1.6],
+        [20.15, 248., 4., 1.5],
+        [20.65, 270., 3.7, 1.4],
+        [21.15, 300., 4.6, 1.4],
+        [22.15, 338., 8.6, 1.7],
+        [23.15, 348., 9.7, 1.8],
+        [24.15, 350., 9.4, 1.8],
+        [25.65, 354., 5.9, 1.5],
+        [27.15, 358., 3.9, 1.2],
+        [29.3, 360., 3.59, 1.17],
+    ],
+];
+/// Where the camera is on that way. It passes through the places of the list without a stop.
+fn arrival(way: &[[f32; 4]], t: f32) -> [f32; 3] {
+    let k = way.partition_point(|p| p[0] <= t).clamp(1, way.len() - 1);
+    let at = |i: usize| way[i.min(way.len() - 1)];
+    let (a, b) = (at(k - 1), at(k));
+    let wide = b[0] - a[0];
+    let s = ((t - a[0]) / wide).clamp(0., 1.);
+    std::array::from_fn(|i| {
+        let slope = |k: usize| {
+            let (p, q) = (at(k.saturating_sub(1)), at(k + 1));
+            if k == 0 || k + 1 >= way.len() { 0. } else { (q[i + 1] - p[i + 1]) / (q[0] - p[0]) }
+        };
+        let (p, q) = (a[i + 1], b[i + 1]);
+        let (u, v) = (slope(k - 1) * wide, slope(k) * wide);
+        p + s * (u + s * (3. * (q - p) - 2. * u - v + s * (2. * (p - q) + u + v)))
+    })
+}
+
 /// How much of the camera's way is left after some ticks: an eighth less at each step.
 fn nearer(ticks: u16) -> f32 {
     0.875f32.powf(f32::from(ticks) / 2.)
@@ -126,14 +217,20 @@ pub struct View {
     backs: Vec<u32>,
     solid: Option<Vec<Vertex>>,
     face: Option<Vec<Vertex>>,
+    /// The boss's face at rest and its six shapes.
+    shapes: Vec<(Vec<Vertex>, Vec<u32>)>,
     shell: Option<Vec<Vertex>>,
     bolts: bool,
     flags: bool,
     /// A flash lights everything.
     flash: bool,
+    jolt: u8,
 }
+/// How far back shadows fall in each arena, for each meter of height (measured in the running game).
+const LEAN: [f32; 10] = [-0.65, -1.8, -0.1, -0.1, -0.65, -0.67, -0.67, -1.1, -0.62, -0.65];
 /// After those of the models.
 const EFFECTS: u32 = (1 + MOST as u32) * 128;
+const TALK: u32 = EFFECTS + 42;
 
 /// From 0 to 1, without a jolt at either end.
 fn ease(t: f32) -> f32 {
@@ -224,7 +321,11 @@ impl View {
     }
     fn show(&mut self, eye: Vec3, aim: Vec3, actors: &[Vec2], tick: u32) -> Result<Scene> {
         if let Some(m) = &mut self.slots[0] {
-            m.follow(eye)?;
+            if m.file.ends_with("arena_10.glb") {
+                m.grid(eye, aim, tick, self.jolt)?;
+            } else {
+                m.follow(eye)?;
+            }
         }
         let mut s = Scene::new(eye.into(), aim.into(), 0.64);
         s.background = self.slots[0].as_ref().map(|m| m.sky);
@@ -255,6 +356,7 @@ impl View {
     }
     pub fn battle(&mut self, data: &Catalog, picks: &[Pick], arena: usize, f: &Fight, aspect: f32) -> Result<Scene> {
         let shot = f.displayed();
+        self.jolt = shot.effects.jolt;
         self.stage(data, arena, shot.ticks)?;
         // Dusk falls on the first arena, and from the second round on it is night.
         self.night = if arena != 0 {
@@ -272,6 +374,8 @@ impl View {
         let mut lift = 0f32;
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
+            m.lean = Vec2::new(0., LEAN[arena]);
+            m.cast = if arena == fight::GRID { [0., 0.753, 0.125, 1.] } else { [0., 0., 0., 1.] };
             m.arm(&data.bare(picks[i]).file, i as u32 + 1, &f.rules[i].joints)?;
             let mut look = Look::WHOLE;
             if f.breaks {
@@ -282,6 +386,11 @@ impl View {
                 && let Some(n) = f.gone(i, n)
             {
                 look.size = 1. - ease((f32::from(n) - f32::from(fight::GONE[0])) / f32::from(fight::GONE[1]));
+            }
+            if let (Phase::Result(n), Some(size)) = (shot.phase, f.farewell())
+                && f.winner() != Some(f.side(i))
+            {
+                look.size = size(n);
             }
             look.loose = shot.effects.shards[i].map(|s| {
                 let spin = (f32::from(s.age) + shot.mix) * 0.35;
@@ -504,7 +613,7 @@ impl View {
         let mut rise = lift.max(0.);
         let mut end = 0.;
         // The winner alone, in the middle.
-        if let (Phase::Result(n), Some(w)) = (phase, f.winner()) {
+        if let (Phase::Result(n), Some(w), None) = (phase, f.winner(), f.last_words()) {
             end = 1. - nearer(n.saturating_sub(fight::POSE));
             mid = mid.lerp(at[w], end);
             gap *= 1. - end;
@@ -550,13 +659,20 @@ impl View {
         let eye = xyz(mid + orbit * distance, center + edge * 0.6);
         // It looks up a little.
         let center = center + near * 0.075;
+        if let (Some((n, _)), Some(boss)) = (f.opening(), f.boss) {
+            let way = ARRIVALS[boss];
+            let [turn, away, high] = arrival(way, f32::from(n) / 60.);
+            let orbit = Vec2::from_angle(angle + turn.to_radians()).rotate(axis.perp());
+            let eye = xyz(mid + orbit * away * distance / way[way.len() - 1][2], high);
+            return self.show(eye, xyz(mid, center), at, shot.ticks);
+        }
         let [from, to] = self.enter(f, axis);
         self.show(eye + from, xyz(mid, center) + to, at, shot.ticks)
     }
 
     /// Where the camera and what it looks at still are from their places.
     fn enter(&mut self, f: &Fight, axis: Vec2) -> [Vec3; 2] {
-        let Phase::Ready(n) = f.phase else {
+        let (Phase::Ready(n), None) = (f.phase, f.boss.filter(|_| f.round == 1)) else {
             self.opened.1 = false;
             return [Vec3::ZERO; 2];
         };
@@ -567,8 +683,18 @@ impl View {
         OPENINGS[(self.opened.0 - 1) % 4].map(|v| (xyz(axis * v.x + back * v.z, v.y)) * nearer(SET.saturating_sub(n)))
     }
 
+    #[allow(clippy::too_many_arguments)]
     /// A picture of the menus behind the models: `at` in the disc's dots, `from` in parts of the picture.
-    fn back(&mut self, scene: &mut Scene, n: u32, name: &str, at: [f32; 4], from: [f32; 4], units: f32) -> Result<()> {
+    fn back(
+        &mut self,
+        scene: &mut Scene,
+        n: u32,
+        name: &str,
+        at: [f32; 4],
+        from: [f32; 4],
+        tint: [f32; 4],
+        units: f32,
+    ) -> Result<()> {
         let id = EFFECTS + 30 + n;
         let [x, y, w, h] = at;
         let far = -700. - 20. * n as f32;
@@ -577,7 +703,7 @@ impl View {
         let points = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[u, v]| Vertex {
             pos: [(x + w * u - 256.) * 0.625 * size, (120. - y - h * v) * size, far],
             uv: [from[0] + from[2] * u, from[1] + from[3] * v],
-            color: [1.; 4],
+            color: tint,
             normal: [0., 0., 1., 0.],
             ..Vertex::default()
         });
@@ -611,7 +737,7 @@ impl View {
         scene.lights[1] = Light { toward: [-0.87, 0.28, -0.4], color: [0.29, 0.36, 0.48] };
         for (i, pick) in picks.into_iter().enumerate().take(if duel { 2 } else { 1 }) {
             let window = [28. + 280. * i as f32, 40., 176., 115.];
-            self.back(&mut scene, i as u32, "select_05_pal02", window, [0., 0., 0.5, 0.5], units * 2.25)?;
+            self.back(&mut scene, i as u32, "select_05_pal02", window, [0., 0., 0.5, 0.5], [1.; 4], units * 2.25)?;
             let tick = ticks[i];
             let dir = if i == 0 { 1. } else { -1. };
             let angle = if locked[i] { 0. } else { dir * (0.45 + tick as f32 * 0.021) };
@@ -650,72 +776,138 @@ impl View {
         scene::show(Some(scene));
         Ok(())
     }
-    /// The solids of the tower's map. Returns the lines of the frame around the chosen room, in the disc's dots.
-    pub fn tower(&mut self, beaten: u16, room: usize, clock: u32, aspect: f32) -> Result<Vec<[Vec2; 2]>> {
-        const FACE: u32 = EFFECTS + 10;
-        let load = |file: &str| {
-            let glb = model::open(&crate::read(&format!("models/{file}.glb"))?)?;
-            model::pieces(&glb, true)?.pop().with_context(|| format!("Empty {file}"))
+    /// The face of the tower's boss as it speaks, `shapes` of it mixed.
+    pub fn face(&mut self, shapes: [f32; 6], aspect: f32) -> Result<()> {
+        if self.shapes.is_empty() {
+            for file in ["map_face", "map_face_0", "map_face_1", "map_face_2", "map_face_3", "map_face_4", "map_face_5"]
+            {
+                self.shapes.push(flat(file)?);
+            }
+            ensure!(scene::material(TALK, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
+            let (points, indices) = &self.shapes[0];
+            ensure!(scene::mesh(TALK, TALK, Surface::Scenery, true, points, indices), "Mesh rejected");
+        }
+        let mut scene = lined();
+        scene.background = Some([0; 3]);
+        let units = (aspect * 0.75).min(1.);
+        let spot = |p: [f32; 3]| {
+            [
+                (p[0] * SLIM * 43. + (156. - 256.) * 0.625) * units,
+                (p[1] * 43. + 120. - 104.) * units,
+                p[2] * 43. * units,
+            ]
         };
+        let mut points = self.shapes[0].0.clone();
+        for (n, v) in points.iter_mut().enumerate() {
+            let rest = Vec3::from(v.pos);
+            v.pos = (rest + (0..6).map(|k| (Vec3::from(self.shapes[k + 1].0[n].pos) - rest) * shapes[k]).sum::<Vec3>())
+                .into();
+        }
+        for tri in points.as_chunks_mut::<3>().0 {
+            let [a, b, c] = [0, 1, 2].map(|k| Vec3::from(tri[k].pos));
+            let normal = (b - a).cross(c - a).normalize_or(Vec3::Z);
+            for v in tri {
+                (v.color, v.pos) = (lit(normal, Vec3::ONE), spot(v.pos));
+            }
+        }
+        ensure!(scene::mesh_move(TALK, &points), "Cannot pose the face");
+        scene.meshes.push(TALK);
+        scene::show(Some(scene));
+        Ok(())
+    }
+    /// The solids of the tower's map. Returns the lines of the frame around the chosen room, in the disc's dots.
+    pub fn tower(
+        &mut self,
+        beaten: u16,
+        room: usize,
+        path: &[usize],
+        clock: u32,
+        aspect: f32,
+    ) -> Result<Vec<[Vec2; 2]>> {
+        const FACE: u32 = EFFECTS + 10;
         if self.solid.is_none() {
             ensure!(scene::material(FACE, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
-            let ((points, indices), face) = (solid(), load("map_face")?);
-            for n in 0..=10 {
-                let (points, indices) = if n == 0 { (&face.points, &face.indices) } else { (&points, &indices) };
-                ensure!(scene::mesh(FACE + n, FACE, Surface::Actor, true, points, indices), "Mesh rejected");
+            let ((points, indices), face) = (solid(), flat("map_face")?);
+            for n in 0..=11 {
+                let (points, indices) = if n == 0 { (&face.0, &face.1) } else { (&points, &indices) };
+                ensure!(scene::mesh(FACE + n, FACE, Surface::Scenery, true, points, indices), "Mesh rejected");
             }
-            (self.solid, self.face) = (Some(points), Some(face.points));
+            (self.solid, self.face) = (Some(points), Some(face.0));
         }
         let units = (aspect * 0.75).min(1.);
-        let mut scene = Scene::new([0., 0., 4000.], [0.; 3], 2. * (120f32 / 4000.).atan());
-        scene.clip = [3000., 5000.];
-        scene.ambient = [0.2; 3];
-        scene.lights[0] = Light { toward: [-0.2, 0.85, 0.45], color: [0.95; 3] };
-        // The clouds pass behind the panel.
+        let mut scene = lined();
+        // The clouds pass behind the panel. Before the last boss only their red stays.
+        let last = crate::floor(beaten).0 == crate::LEVELS.len() - 1;
+        let cold = if last { (1. - (clock as f32 / 60. - 0.2).max(0.) / 1.9).max(0.) } else { 1. };
         let wide = 512. * (aspect * 0.75).max(1.);
         let by = (clock as f32 * 0.25) % wide;
         for n in 0..2 {
             let at = [256. - wide * 0.5 - by + wide * n as f32, 0., wide, 240.];
-            self.back(&mut scene, 4 + n, "map_sky", at, [0., 0., 1., 1.], units)?;
+            self.back(&mut scene, 30 + n, "map_sky", at, [0., 0., 1., 1.], [1., cold, cold, 1.], units)?;
         }
-        self.back(&mut scene, 3, "map_frames", [16., 16., 256., 256.], [0., 0., 1., 1.], units)?;
+        self.back(&mut scene, 3, "map_frames", [16., 16., 256., 256.], [0., 0., 1., 1.], [1.; 4], units)?;
         let (solid, face) = (self.solid.as_ref().context("No solid")?, self.face.as_ref().context("No face")?);
         // One unit is one line of the disc's picture, and a dot is 0.625 of it wide.
-        let mut put = |n: u32, piece: &[Vertex], at: Vec2, turn: Quat, size: f32, color: Vec3| {
+        let mut put = |n: u32, piece: &[Vertex], at: Vec3, turn: Quat, size: f32, color: Vec3| {
             let mat = Mat4::from_scale(Vec3::splat(units))
-                * Mat4::from_translation(Vec3::new((at.x - 256.) * 0.625, 120. - at.y, 0.))
+                * Mat4::from_translation(Vec3::new((at.x - 256.) * 0.625, 120. - at.y, at.z))
                 * Mat4::from_scale(Vec3::new(SLIM, 1., 1.) * size)
                 * Mat4::from_quat(turn);
             let mut points = piece.to_vec();
             for v in &mut points {
                 v.pos = mat.transform_point3(v.pos.into()).into();
                 let n = mat.transform_vector3(Vec3::from_slice(&v.normal[..3])).normalize_or(Vec3::Y);
-                v.normal = n.extend(0.).into();
-                v.color = (Vec3::from_slice(&v.color[..3]) * color).extend(1.).into();
+                v.color = lit(n, color);
             }
             ensure!(scene::mesh_move(FACE + n, &points), "Cannot pose the map");
             scene.meshes.push(FACE + n);
             Ok(mat)
         };
         let t = clock as f32 / 60.;
-        let spin = |turn: f32| Quat::from_rotation_y(turn) * Quat::from_rotation_x(0.5);
-        put(0, face, Vec2::new(198., 53.), Quat::from_rotation_y(0.25 * (t * 0.8).sin()), 43., Vec3::ONE)?;
-        put(10, solid, Vec2::new(293., 208.), spin(t * 0.7), SOLID, Vec3::new(0., 0., 2.5))?;
-        let (level, first, _) = crate::floor(beaten);
+        // All is turned as one.
+        let turned = Quat::from_rotation_y((90.4 - TURN[1] * t).to_radians())
+            * Quat::from_rotation_x(0.17)
+            * Quat::from_rotation_z(0.056);
+        put(0, face, Vec3::new(198., 53., 0.), Quat::IDENTITY, 43., Vec3::ONE)?;
+        put(11, solid, PORT, turned, SOLID, BEATEN)?;
+        let (level, ..) = crate::floor(beaten);
         let mut wire = vec![];
-        let mut n = 0;
+        let mut places = vec![];
         for (floor, rooms) in crate::LEVELS.into_iter().enumerate() {
-            let (radius, deep, y) = [(50., 5., 169.), (102., 10., 128.), (0., 0., 94.), (0., 0., 50.)][floor];
+            let (radius, deep, y) =
+                [(50., 5., 169.), (102., 10., 128.), (0., 0., 94.), (0., 0., 50.), (0., 0., 0.)][floor];
             for k in 0..rooms {
-                // The ring turns until the chosen room is in front.
-                let chosen = if floor == level { (room - first) as f32 } else { 0. };
-                let drift = if floor == level { 0. } else { t * 0.5 };
-                let (sin, cos) = (std::f32::consts::TAU * (k as f32 - chosen) / rooms as f32 + drift).sin_cos();
-                let at = Vec2::new(293. + radius * sin, y + deep * cos);
-                let shade = if floor == level && beaten >> n & 1 == 0 { 1.15 } else { 0.42 };
-                let mat = put(n as u32 + 1, solid, at, spin(t * 0.7 + n as f32), SOLID, Vec3::splat(shade))?;
-                if n == room {
-                    let still = mat * Mat4::from_quat(spin(t * 0.7 + n as f32).inverse());
+                let n = places.len();
+                let (sin, cos) = (TURN[0] - TURN[1] * t + 360. * k as f32 / rooms as f32).to_radians().sin_cos();
+                let mut at = Vec3::new(293. + radius * sin, y + deep * cos, radius * 0.625 * cos);
+                let (mut size, mut color) = (SOLID, if floor == level { Vec3::ONE } else { GREY });
+                if beaten >> n & 1 == 1 {
+                    color = BEATEN;
+                }
+                // Before the last boss the fourth level goes away, and something large comes down.
+                if last && floor == level - 1 {
+                    let near = 1. / (1. + 1.35 * (t - 0.3).max(0.));
+                    (size, at.y, color) = (SOLID * near, 80. - 30. * near, GREY);
+                    if t > 1.95 {
+                        size = 0.;
+                    }
+                } else if floor == crate::LEVELS.len() - 1 {
+                    // It is behind the panel, and as large as if it were not.
+                    const FAR: f32 = 1.25;
+                    at = Vec3::new(
+                        37. * FAR + 256.,
+                        ((30.5 * (t - 2.42)).min(81.) - 205.) * FAR + 120.,
+                        4000. * (1. - FAR),
+                    );
+                    (size, color) = (91. * FAR, GREY);
+                    if !last {
+                        size = 0.;
+                    }
+                }
+                places.push(at);
+                let mat = put(n as u32 + 1, solid, at, turned, size, color)?;
+                if n == room && !last {
+                    let still = mat * Mat4::from_quat(turned.inverse());
                     for turn in [
                         Quat::from_rotation_y(-t * 0.9) * Quat::from_rotation_x(t * 0.4),
                         Quat::from_rotation_z(t * 0.5) * Quat::from_rotation_y(t * 1.3),
@@ -723,9 +915,31 @@ impl View {
                         wire.extend(lines(still * Mat4::from_quat(turn), units));
                     }
                 }
-                n += 1;
             }
         }
+        // The way so far, from surface to surface.
+        let real = |v: Vec3| Vec3::new((v.x - 256.) * 0.625, 120. - v.y, v.z);
+        let mut way =
+            [Vertex { color: [0.78, 0.78, 0.75, 1.], normal: [0., 0., 1., 0.], ..Vertex::default() }; 4 * ROOMS];
+        let mut from = PORT;
+        for (quad, &n) in way.as_chunks_mut::<4>().0.iter_mut().zip(path.iter().filter(|&&n| !last || n < ROOMS - 2)) {
+            let (a, b) = (real(from), real(places[n]));
+            let along = (b - a).normalize_or_zero() * SOLID * 0.75;
+            let wide = Vec3::new(a.y - b.y, b.x - a.x, 0.).normalize_or(Vec3::Y) * 0.5;
+            for (v, at) in quad.iter_mut().zip([a + along + wide, b - along + wide, b - along - wide, a + along - wide])
+            {
+                v.pos = (at * units).into();
+            }
+            from = places[n];
+        }
+        if !self.backs.contains(&WAY) {
+            let indices: Vec<u32> =
+                (0..ROOMS as u32).flat_map(|n| [0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2].map(|i| 4 * n + i)).collect();
+            ensure!(scene::mesh(EFFECTS + 43, FACE, Surface::Scenery, true, &way, &indices), "Mesh rejected");
+            self.backs.push(WAY);
+        }
+        ensure!(scene::mesh_move(EFFECTS + 43, &way), "Cannot draw the way");
+        scene.meshes.push(EFFECTS + 43);
         scene::show(Some(scene));
         Ok(wire)
     }

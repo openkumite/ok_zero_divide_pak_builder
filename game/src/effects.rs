@@ -5,6 +5,8 @@ use glam::{Vec2, Vec3};
 use kumite_sdk::{self as sdk, SoundFile, scene::Vertex};
 
 /// The animations of the disc's list.
+/// How many steps the tenth arena's lines flash.
+pub const JOLT: u8 = 8;
 pub const SPARKS: u8 = 0;
 pub const CHIP: u8 = 1;
 pub const PUFF: u8 = 2;
@@ -137,6 +139,8 @@ pub struct Effects {
     /// Of each fighter the last one.
     pub shards: [Option<Shard>; crate::player::MOST],
     seed: u32,
+    /// Steps left of the flash of the tenth arena's lines.
+    pub jolt: u8,
 }
 impl Effects {
     fn random(&mut self) -> f32 {
@@ -149,6 +153,7 @@ impl Effects {
         Vec3::new(turn.x, up, turn.y).normalize_or(Vec3::Y)
     }
     pub fn step(&mut self) {
+        self.jolt = self.jolt.saturating_sub(1);
         self.sparks.retain_mut(Spark::step);
         for shard in &mut self.shards {
             if let Some(s) = shard {
@@ -172,6 +177,7 @@ impl Effects {
     }
     /// Five puffs, or for one that falls a burst and a few puffs around it, late ones too.
     pub fn hit(&mut self, at: Vec3, down: bool) {
+        self.jolt = JOLT;
         self.burst(at, down, 1.);
     }
     /// One lands out of the ring: the burst is as large as the far sprites, and nearer, so the ground does not cut it.

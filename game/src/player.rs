@@ -227,6 +227,8 @@ impl Player {
 /// What the fighters share in a step.
 pub struct Ring<'a> {
     pub players: &'a mut [Player],
+    /// From the middle of the ring to its edge, in meters.
+    pub edge: f32,
     pub rules: Vec<&'a Rules>,
     /// The pads, the latest first.
     pub history: Vec<&'a [u16]>,
@@ -600,7 +602,7 @@ impl Ring<'_> {
         p.grab = None;
         p.reaction = None;
         p.stop = -1;
-        let limit = Vec2::splat(EDGE);
+        let limit = Vec2::splat(self.edge);
         p.pos = p.pos.clamp(-limit, limit);
         (p.height, p.lift) = (0., 0.);
         p.heading = heading(-p.pos);
@@ -645,7 +647,7 @@ impl Ring<'_> {
                 self.finish(i);
                 self.travel(i);
                 let p = &mut self.players[i];
-                if p.pos.abs().max_element() < EDGE {
+                if p.pos.abs().max_element() < self.edge {
                     p.ledge = None;
                 }
             }

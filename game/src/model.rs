@@ -1,7 +1,7 @@
 //! Draw the converter's indexed GLBs. A fighter vertex has one rigid joint.
 //! Stage nodes can share a mesh, rotate independently and carry morph targets.
 use anyhow::{Context, Result, bail, ensure};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use gltf::{animation::util::ReadOutputs, mesh::Mode};
 use kumite_sdk::scene::{self, Filter, Surface, Vertex};
 
@@ -321,6 +321,34 @@ const LAMPS: [([u8; 3], [u8; 3]); 4] = [
     ([123, 140, 148], [120, 145, 148]),
 ];
 
+/// Where the light of the tenth arena's tiles comes from (measured in the running game).
+const LAMP: Vec3 = Vec3::new(-0.356, 0.814, 0.458);
+/// How bright the tenth arena's lines are so far from the camera (measured in the running game).
+fn depth(far: f32) -> f32 {
+    (1. - (far - 3.2) / 15.).clamp(0., 1.)
+}
+/// Which of the 32 pictures a tile of the tenth arena shows: now and then, at a beat of its own, it takes another.
+fn tile(n: u32, clock: u32) -> u32 {
+    const BEAT: u32 = 14;
+    let hash = |x: u32| {
+        let x = (x ^ x >> 15).wrapping_mul(0x2c1b_3c6d);
+        let x = (x ^ x >> 12).wrapping_mul(0x297a_2d39);
+        x ^ x >> 15
+    };
+    let beat = (clock + hash(n) % BEAT) / BEAT;
+    let roll = |beat: u32| hash(n.wrapping_mul(7919) ^ beat.wrapping_mul(104_729));
+    let last = (beat.saturating_sub(20)..=beat).rev().find(|&b| roll(b) % 3 == 0).unwrap_or(0);
+    roll(last) >> 8 & 31
+}
+/// The color of the tenth arena's lines, `left` steps before a flash ends.
+fn wire(left: u8) -> [f32; 3] {
+    if left == 0 {
+        return [0., 1., 0.116];
+    }
+    let n = f32::from(crate::effects::JOLT - left);
+    [0.85 - 0.109 * n, 0.046 + 0.119 * n, 0.046 + 0.119 * n]
+}
+
 /// What happened to a body.
 pub struct Look {
     /// The broken units, a bit for each part of the body.
@@ -352,7 +380,11 @@ pub struct Model {
     skies: Vec<[[u8; 3]; 256]>,
     sky_now: (usize, usize, i32),
     ghost: Option<Ghost>,
-    /// A fighter flat and black on the floor: the mesh, its triangles and vertices.
+    /// The color of a fighter's shadow.
+    pub cast: [f32; 4],
+    /// How far the shadow of a point falls, for each meter of its height.
+    pub lean: Vec2,
+    /// A fighter flat on the floor: the mesh, its triangles and vertices.
     dark: Option<(u32, Vec<u32>, Vec<Vertex>)>,
     pub mood: Option<Mood>,
     night: i32,
@@ -520,6 +552,8 @@ impl Model {
             skies: vec![],
             sky_now: (0, 0, 0),
             ghost: None,
+            cast: [0., 0., 0., 1.],
+            lean: Vec2::ZERO,
             dark: None,
             mood: None,
             night: -1,
@@ -575,6 +609,14 @@ impl Model {
         ensure!(first + glb.images().len() <= 128, "Oversize model");
         let mut all = if shared { vec![] } else { pictures(glb)? };
         let count = all.len();
+        if model.file.ends_with("arena_10.glb") {
+            // The other 16 pictures of its tiles, beside those the model has.
+            let more = crate::png(&crate::read("images/stage10_24.png")?)?;
+            let mut both = image::RgbaImage::new(all[0].width() + more.width(), all[0].height().max(more.height()));
+            image::imageops::replace(&mut both, &all[0], 0, 0);
+            image::imageops::replace(&mut both, &more, all[0].width().into(), 0);
+            all[0] = both;
+        }
         if !actor {
             // Half of an arena's picture can be glass: then its dots come apart, the solid ones and the clear ones.
             for i in 0..count {
@@ -721,6 +763,45 @@ impl Model {
             let mut points = past.clone();
             points.iter_mut().for_each(|v| v.material[3] *= fade);
             ensure!(scene::mesh_move(*id, &points), "Cannot pose {}", self.file);
+        }
+        Ok(())
+    }
+    /// The tenth arena: its tiles change, its lines end in the dark, and a blow makes them flash.
+    pub fn grid(&mut self, eye: Vec3, aim: Vec3, clock: u32, jolt: u8) -> Result<()> {
+        let ahead = (aim - eye).normalize_or_zero();
+        for (k, p) in self.parts.iter_mut().enumerate() {
+            let lines = p.node == 2;
+            let mut points = p.posed.clone();
+            if lines {
+                // As everywhere a line is a dot of the original's picture thick.
+                for l in points.as_chunks_mut::<4>().0 {
+                    let [a, b] = [0, 2].map(|i| (Vec3::from(l[i].pos) + Vec3::from(l[i + 1].pos)) * 0.5);
+                    for (i, at) in [(0, a), (2, b)] {
+                        let side = (b - a).cross(at - eye).normalize_or_zero();
+                        let half = side * (at - eye).dot(ahead).max(0.1) / 512.;
+                        (l[i].pos, l[i + 1].pos) = ((at + half).into(), (at - half).into());
+                    }
+                }
+            }
+            let corners = if p.single { 6 } else { 4 };
+            for (n, tile_points) in points.chunks_mut(corners).enumerate().filter(|_| !lines) {
+                let own = tile_points.iter().fold(Vec2::ONE, |a, v| a.min(v.uv.into()));
+                let own = (own * 4. + 0.01).floor();
+                let new = tile((k * 98 + n) as u32, clock);
+                let new = Vec2::new((new % 8) as f32, (new / 8) as f32);
+                let sheet = Vec2::new(8., 4.);
+                tile_points.iter_mut().for_each(|v| v.uv = ((Vec2::from(v.uv) * 4. - own + new) / sheet).into());
+            }
+            for v in &mut points {
+                let (color, light) = if lines {
+                    (wire(jolt), 0.875 * depth((Vec3::from(v.pos) - eye).dot(ahead)))
+                } else {
+                    let lamp = Vec3::from_slice(&v.normal[..3]).dot(LAMP).max(0.);
+                    ([v.color[0], v.color[1], v.color[2]], (0.5 + 0.8 * lamp).min(1.))
+                };
+                v.color[..3].copy_from_slice(&color.map(|c| c * light));
+            }
+            ensure!(scene::mesh_move(p.mesh, &points), "Cannot move {}", self.file);
         }
         Ok(())
     }
@@ -941,8 +1022,9 @@ impl Model {
             let over = placement.w_axis.y > -0.1;
             let all = self.parts.iter().filter(|p| !p.clear).flat_map(|p| p.posed.iter().map(|v| (p.seen && over, v)));
             for (flat, (seen, v)) in shape.iter_mut().zip(all) {
-                let [x, _, z] = v.pos;
-                flat.pos = if seen { [x, 0.012, z] } else { [0.; 3] };
+                let [x, y, z] = v.pos;
+                flat.pos = if seen { [x + self.lean.x * y, 0.012, z + self.lean.y * y] } else { [0.; 3] };
+                flat.color = self.cast;
             }
             ensure!(scene::mesh_move(*id, shape), "Cannot pose a shadow");
         }

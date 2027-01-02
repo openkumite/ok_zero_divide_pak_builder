@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
 use kumite_sdk::{Input, Key, button::*};
-use std::{collections::VecDeque, sync::Arc};
+use std::{collections::VecDeque, f32::consts::FRAC_PI_2, sync::Arc};
 
 pub mod guest;
 
@@ -28,6 +28,9 @@ pub const OVER: u16 = 348;
 pub const CUT: u16 = 229;
 const LYING: u16 = 63;
 const OUT: u16 = CUT + 226;
+/// The two bosses of the arcade speak while the camera comes, and when they are beaten for good: the ticks of their
+/// openings, when their last words start, and when those are over.
+const SPEECH: [[u16; 3]; 2] = [[974, 214, 1194], [1757, 226, 790]];
 /// When TIME OVER shows; DRAW, also after a K.O. of both; and the end of a round that nobody won.
 pub const TIMEOUT: [u16; 2] = [6, 126];
 pub const DRAW: [u16; 2] = [136, 256];
@@ -55,6 +58,9 @@ pub fn seen(from: Vec2, push: i32) -> Vec3 {
 }
 /// The arena that stands in water.
 const SEA: usize = 4;
+/// The tenth arena floats in nothing, and its ring is far smaller (measured in the running game).
+pub const GRID: usize = 9;
+pub const SMALL: f32 = 1365. * UNIT;
 /// The buttons of the pad: square guards, cross kicks, circle punches, triangle grabs.
 pub const GUARD: u16 = 1 | TARGET | SHOULDERS[3];
 pub const GRAB: u16 = 2;
@@ -200,6 +206,8 @@ pub struct Fight {
     pub record: Option<u32>,
     /// What the announcer says in this tick.
     pub said: Option<u8>,
+    /// Which boss of the arcade the second player is.
+    pub boss: Option<usize>,
     /// How long the winner's last move has been waited for.
     late: u16,
     pub armor: bool,
@@ -208,6 +216,7 @@ pub struct Fight {
     /// There is water on the floor.
     pub wet: bool,
     ground: f32,
+    edge: f32,
     pub camera: crate::settings::Camera,
     health: [u8; 2],
     pub paused: bool,
@@ -398,6 +407,7 @@ impl Fight {
             breaks: false,
             wet: false,
             ground: ABYSS,
+            edge: EDGE,
             camera: Default::default(),
             health: [100; 2],
             paused: false,
@@ -413,6 +423,7 @@ impl Fight {
             clock: 0,
             record: None,
             said: None,
+            boss: None,
             late: 0,
             feedback: None,
             round: 1,
@@ -509,6 +520,7 @@ impl Fight {
         let live = self.live();
         Ring {
             players: &mut self.players,
+            edge: self.edge,
             rules: self.rules.iter().map(|r| &**r).collect(),
             history: self.pads.iter().map(|p| &p[..]).collect(),
             live,
@@ -880,12 +892,13 @@ impl Fight {
         let other = &self.players[self.players[i].foe];
         let (gone, hanging) = (two && other.out, two && other.ledge.is_some());
         let playing = self.playing();
+        let edge = self.edge;
         let p = &mut self.players[i];
-        if p.pos.abs().max_element() < EDGE || p.ledge.is_some() || p.out {
+        if p.pos.abs().max_element() < edge || p.ledge.is_some() || p.out {
             return;
         }
         if self.mode == Mode::Practice || (!playing && p.hp >= 0) {
-            p.pos = p.pos.clamp(Vec2::splat(-EDGE + 0.01), Vec2::splat(EDGE - 0.01));
+            p.pos = p.pos.clamp(Vec2::splat(-edge + 0.01), Vec2::splat(edge - 0.01));
             return;
         }
         if gone || (p.grounded() && p.hp >= 0 && !hanging) {
@@ -944,7 +957,7 @@ impl Fight {
         }
         s.place += s.way() * s.speed * UNIT;
         s.age += 1;
-        let over = s.place.y < 0. || s.age >= 90 || s.place.x.abs().max(s.place.z.abs()) > EDGE;
+        let over = s.place.y < 0. || s.age >= 90 || s.place.x.abs().max(s.place.z.abs()) > self.edge;
         self.shots[i] = (!over).then_some(s);
     }
     fn shoot(&mut self, bound: &[bool]) -> Event {
@@ -1161,10 +1174,11 @@ impl Fight {
         next.goal = self.goal;
         next.armor = self.armor;
         next.breaks = self.breaks;
-        (next.wet, next.ground) = (self.wet, self.ground);
+        (next.wet, next.ground, next.edge) = (self.wet, self.ground, self.edge);
         next.camera = self.camera;
         next.set_handicap(self.health);
         next.dummy = self.dummy;
+        next.boss = self.boss;
         if next_round {
             next.wins = self.wins.clone();
             next.score = self.score;
@@ -1232,7 +1246,11 @@ impl Fight {
             Phase::Result(0) if !self.timeout() => Some(3),
             Phase::Result(n) if n == TIMEOUT[0] && self.timeout() => Some(5),
             Phase::Result(n) if n == DRAW[0] && self.winner().is_none() => Some(4),
-            Phase::Result(140) if self.winner().is_some() && !self.lost() && !self.timeout() => Some(12),
+            Phase::Result(140)
+                if self.last_words().is_none() && self.winner().is_some() && !self.lost() && !self.timeout() =>
+            {
+                Some(12)
+            }
             _ => None,
         };
         if let Some(h) = &mut self.impact {
@@ -1260,12 +1278,15 @@ impl Fight {
         }
         match self.phase {
             Phase::Ready(n) => {
+                if n == SET {
+                    self.effects.jolt = effects::JOLT;
+                }
                 self.phase = if n <= 1 { Phase::Play } else { Phase::Ready(n - 1) };
                 return if n == 1 { Event::Round } else { Event::None };
             }
             Phase::Result(n) => {
                 let pose = if self.ring_out { CUT + 46 } else { POSE };
-                if n == pose && self.winner().is_some() && !self.cheer() {
+                if n == pose && self.winner().is_some() && self.last_words().is_none() && !self.cheer() {
                     return Event::None;
                 }
                 let fallen = self.players.iter().find(|p| p.out).filter(|_| self.players.len() == 2 && n < CUT);
@@ -1322,7 +1343,35 @@ impl Fight {
     }
     /// The arcade is over, if nobody continues.
     pub fn lost(&self) -> bool {
-        self.mode == Mode::Arcade && self.wins[1] == self.goal
+        self.mode == Mode::Arcade && self.boss != Some(1) && self.wins[1] == self.goal
+    }
+    /// Lets a boss open the match with its speech.
+    pub fn meet(&mut self, boss: usize) {
+        self.boss = Some(boss);
+        self.phase = Phase::Ready(READY + SPEECH[boss][0]);
+    }
+    /// The ticks of a boss's opening so far, and how many it has.
+    pub fn opening(&self) -> Option<(u16, u16)> {
+        let whole = SPEECH[self.boss.filter(|_| self.round == 1)?][0];
+        let Phase::Ready(n) = self.phase else { return None };
+        (n > SET).then(|| ((SET + whole).saturating_sub(n), whole))
+    }
+    /// When the beaten boss starts to speak, and when it is through.
+    pub fn last_words(&self) -> Option<[u16; 2]> {
+        let [_, from, to] = SPEECH[self.boss.filter(|_| self.wins[0] == self.goal)?];
+        Some([from, to])
+    }
+    /// How large the last boss is while it says farewell: it swells, then falls into nothing.
+    pub fn farewell(&self) -> Option<fn(u16) -> f32> {
+        let size = |n| {
+            let t = f32::from(n) - 545.;
+            if t < 57. {
+                1. + 0.5 * (t.max(0.) / 57. * FRAC_PI_2).sin()
+            } else {
+                1.5 * (1. - ((t - 57.) / 78.).min(1.).powf(2.5))
+            }
+        };
+        self.last_words().filter(|_| self.boss == Some(1)).map(|_| size as fn(u16) -> f32)
     }
     /// The winners take their pose, once their last moves are over.
     fn cheer(&mut self) -> bool {
@@ -1376,10 +1425,12 @@ impl Fight {
     pub fn enter(&mut self, arena: usize) {
         self.wet = arena == SEA;
         self.ground = NEAR.iter().find(|n| n.0 == arena).map_or(ABYSS, |n| n.1);
+        self.edge = if arena == GRID { SMALL } else { EDGE };
     }
     /// How long the end of a round is shown.
     pub fn end(&self) -> u16 {
         match self.winner() {
+            Some(_) if self.last_words().is_some() => self.last_words().map_or(OVER, |w| w[1]),
             Some(_) if self.ring_out => OUT,
             Some(_) => OVER,
             None => DRAWN,

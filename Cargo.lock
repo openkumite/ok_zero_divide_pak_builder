@@ -725,7 +725,7 @@ dependencies = [
 [[package]]
 name = "ok_zero_divide_converter"
 version = "0.1.0"
-source = "git+https://github.com/openkumite/ok_zero_divide_converter?branch=main#f37fe02c8f2a407672b2531f5443641df9c95f23"
+source = "git+https://github.com/openkumite/ok_zero_divide_converter?branch=main#360fec35e24970c3c8d1520b30e4974b6d34cdcc"
 dependencies = [
  "anyhow",
  "libm",
@@ -736,7 +736,7 @@ dependencies = [
 
 [[package]]
 name = "ok_zero_divide_pak_builder"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "anyhow",
  "kumite_pak",
@@ -1115,7 +1115,7 @@ dependencies = [
 
 [[package]]
 name = "zd_pak"
-version = "0.7.4"
+version = "0.7.5"
 dependencies = [
  "anyhow",
  "glam",
