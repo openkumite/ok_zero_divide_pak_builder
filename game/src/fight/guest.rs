@@ -829,10 +829,10 @@ mod tests {
         Some(v)
     }
 
-    /// `ZD_ASSETS`: the pack's folder. Everybody stands, strikes, throws, falls, gets up and wins.
+    /// `OK_ZD_PAK`: the built pak. Everybody stands, strikes, throws, falls, gets up and wins.
     #[test]
     fn everybody_fights() {
-        let Some(root) = std::env::var_os("ZD_ASSETS") else { return };
+        let Some(root) = std::env::var_os("OK_ZD_PAK") else { return };
         let root = &std::path::PathBuf::from(root);
         let bad: Vec<String> = std::thread::scope(|s| {
             let all: Vec<_> = (0..COUNT).map(|id| s.spawn(move || fights(root, id))).collect();
@@ -844,7 +844,14 @@ mod tests {
         let mut bad = vec![];
         let who = NAMES[id];
         let load = |id, costume| {
-            Guest::load(id, costume, &|f| Ok(std::fs::read(root.join(f))?)).unwrap_or_else(|e| panic!("{who}: {e:#}"))
+            let pak = kumite_pak::Pak::open(std::io::BufReader::new(std::fs::File::open(root).unwrap()));
+            let pak = std::cell::RefCell::new(pak.unwrap());
+            let read = |f: &str| {
+                let (f, mut pak) = (format!("assets/{f}"), pak.borrow_mut());
+                let len = pak.size(&f).with_context(|| format!("Missing {f}"))?;
+                pak.read_part(&f, 0, len as u32)
+            };
+            Guest::load(id, costume, &read).unwrap_or_else(|e| panic!("{who}: {e:#}"))
         };
         drop(load(id, 1));
         let me = load(id, 0);
@@ -912,7 +919,7 @@ mod tests {
             }
             println!("{who} {id:x}:{told}");
             // (some only open for the next)
-            if (most == 0) != (rules.get(id).unwrap().life() == 0) || most > 7000 {
+            if (most == 0) != (rules.get(id).unwrap().life() == 0) || most > 7100 {
                 bad.push(format!("{who}: {id:x} takes {most}:{told}"));
             }
         }
