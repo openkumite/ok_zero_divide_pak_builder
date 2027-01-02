@@ -666,7 +666,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     g.tick(&key(Key::Up));
     g.tick(&key(Key::Start));
     assert_eq!(g.page, Page::Options);
-    g.extra = 0;
+    g.extra = EXTRAS.len() - 1;
     g.option = settings::RECORD;
     g.tick(&key(Key::Right));
     assert_eq!(g.shown, 1);
@@ -692,7 +692,7 @@ fn every_costume_motion_and_stage() -> Result<()> {
     g.tick(&key(Key::Back));
     g.opening = ui::OPENING;
     g.option = 0;
-    g.front = 2;
+    g.front = FRONT.len() - 1;
     g.tick(&key(Key::Start));
     assert_eq!(g.page, Page::Options);
     for step in [Key::Right, Key::Down, Key::Right, Key::Down, Key::Right] {
@@ -992,10 +992,17 @@ fn the_multiplayer_pages_work_with_a_pad_alone() -> Result<()> {
         g.tick(&Input { pads: [bit, 0, 0, 0], keys, ..Default::default() });
         g.tick(&Input::default());
     };
-    for b in [DOWN, DOWN, button::START, UP, UP, UP, button::START] {
+    for b in [DOWN, DOWN, DOWN, button::START] {
         press(&mut g, b);
     }
-    assert_eq!(g.page, Page::Party);
+    assert_eq!((g.page, g.party.way, g.party.row), (Page::Party, party::Way::Host, 0));
+    assert_eq!(g.party.setup.humans, 2);
+    g.tick(&key(Key::Back));
+    for b in [UP, button::START] {
+        press(&mut g, b);
+    }
+    assert_eq!((g.page, g.party.way, g.party.row), (Page::Party, party::Way::Here, 1));
+    press(&mut g, UP);
     g.draw(size)?;
     assert_eq!((g.party.setup.fighters, g.party.setup.humans), (4, 1));
     // To the room code of a host, then its server.

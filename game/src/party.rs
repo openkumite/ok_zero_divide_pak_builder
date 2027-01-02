@@ -219,6 +219,19 @@ impl Party {
         }
     }
     /// Back to the setup, out of a room.
+    /// The page, from the title: for a room, or for who is here, with the mode to choose first.
+    pub fn open(&mut self, online: bool) {
+        self.close("");
+        self.row = 0;
+        if online != self.online() {
+            while online != self.online() {
+                self.change(1);
+            }
+            // (nobody waits for the people of a room here)
+            self.setup.humans = self.seats().0;
+        }
+        self.row = usize::from(!online);
+    }
     pub fn close(&mut self, note: &str) {
         if self.online() && self.phase != Phase::Setup {
             sdk::room_leave();

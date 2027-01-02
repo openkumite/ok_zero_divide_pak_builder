@@ -51,7 +51,7 @@ over the first fighter.
   BREAK, and the controls. Use Left / Right to change a setting; for the handicap each pad sets its
   own player, 100, 75, 50 or 25 percent of the health, and confirm sets the other's. Settings last for the session, best time
   and score are kept.
-- **Option → Extra** is this pak's own: **MULTI** is [multiplayer](#multiplayer), **CPU** and **TRAIN**
+- **Option → Extra** is this pak's own: **CPU** and **TRAIN**
   let you select both fighters and the arena against the computer or a dummy, **MOTION** shows every
   motion. Training shows startup frames and damage. Pause and press I to change the dummy's guard. The
   dummy recovers health and armor after two seconds without a hit, and there is no timer or ring out. In
@@ -116,8 +116,8 @@ on damage and combo length. Winning a round adds a bonus based on the life left.
 
 ## Multiplayer
 
-**Option → Extra → MULTI** has free-for-all for three or four, 2 vs 2 (players 1 and 3
-against 2 and 4) and 1 vs 1. The computer plays the empty places. On one device each player needs
+**4PLAYER** in the title menu is for one device, **ONLINE** for a room. Both have free-for-all for three
+or four, 2 vs 2 (players 1 and 3 against 2 and 4) and 1 vs 1. The computer plays the empty places. On one device each player needs
 a gamepad; two can share a keyboard.
 
 Each fighter faces the nearest opponent and changes to another one between moves. Blows hit every

@@ -27,9 +27,10 @@ pub const NAMES: [&str; 11] =
     ["ZERO", "TAU", "WILD3", "IO", "EOS", "CYGNUS", "DRACO", "NEREID", "ZULU", "XTAL", "NECO"];
 pub const COUNT: usize = NAMES.len();
 pub const STAGES: usize = 10;
-const FRONT: [&str; 3] = ["1PLAYER", "VS PLAY", "OPTION"];
+/// The disc's three, and multiplayer.
+const FRONT: [&str; 5] = ["1PLAYER", "VS PLAY", "4PLAYER", "ONLINE", "OPTION"];
 /// What the disc did not have, or hid.
-const EXTRAS: [&str; 5] = ["MULTI", "CPU", "TRAIN", "MOTION", "ALL"];
+const EXTRAS: [&str; 4] = ["CPU", "TRAIN", "MOTION", "ALL"];
 /// The boxes' choices in a match.
 const PAUSE: [&str; 3] = ["EXIT", "UNIT CHANGE", "RESET"];
 const OVER: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "RESET"];
@@ -1062,6 +1063,10 @@ impl Divide {
                     Key::Start | Key::Button(2 | 3) => match self.front {
                         0 => self.choose(0),
                         1 => self.choose(2),
+                        n @ (2 | 3) => {
+                            self.party.open(n == 3);
+                            self.go(Page::Party);
+                        }
                         _ => {
                             self.option = 0;
                             self.go(Page::Options);
@@ -1073,12 +1078,8 @@ impl Divide {
                 Key::Up | Key::Down => self.option = cycle(self.option, by, settings::ITEMS.len()),
                 Key::Back | Key::Button(3) => self.go(Page::Title),
                 _ if confirm && self.option == settings::EXTRA => match self.extra {
-                    0 => {
-                        self.party.close("");
-                        self.go(Page::Party);
-                    }
-                    4 => self.options.bonus ^= true,
-                    n => self.choose([1, 3, 4][n - 1]),
+                    3 => self.options.bonus ^= true,
+                    n => self.choose([1, 3, 4][n]),
                 },
                 Key::Left | Key::Right if self.option == settings::EXTRA => {
                     self.extra = cycle(self.extra, by, EXTRAS.len());

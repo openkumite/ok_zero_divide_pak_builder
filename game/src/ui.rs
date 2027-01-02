@@ -107,9 +107,13 @@ impl Canvas {
     }
     /// The font of 8 x 16.
     fn font(&mut self, texture: u32, x: f32, y: f32, text: &str, tint: Color) {
+        self.low(texture, x, y, 16., text, tint);
+    }
+    /// The same, `h` high.
+    fn low(&mut self, texture: u32, x: f32, y: f32, h: f32, text: &str, tint: Color) {
         for (i, b) in text.bytes().enumerate().filter(|(_, b)| (33..=95).contains(b)) {
             let src = [f32::from(b % 32) * 8., f32::from(b / 32) * 16., 8., 16.];
-            self.piece(texture, src, [x + i as f32 * 8., y, 8., 16.], tint);
+            self.piece(texture, src, [x + i as f32 * 8., y, 8., h], tint);
         }
     }
     /// The font of 16 x 16.
@@ -292,7 +296,8 @@ impl Canvas {
         self.piece(38, [0., 224., 181., 16.], [166., 160., 181., 16.], FULL_TINT);
         for (i, item) in crate::FRONT.iter().enumerate() {
             let tint = if g.front == i { FULL_TINT } else { DIM };
-            self.font(pic::BLUE, 228., 180. + 16. * i as f32, item, tint);
+            // (five have to fit where the disc has three)
+            self.low(pic::BLUE, 228., 173. + 13. * i as f32, 14., item, tint);
         }
     }
     fn options(&mut self, g: &Divide) {
@@ -850,6 +855,7 @@ impl Canvas {
                     self.doubt([224., 100.], answer);
                 }
                 if n >= 45
+                    && word.is_none()
                     && many
                     && let Some(winner) = f.winner()
                 {
@@ -860,7 +866,7 @@ impl Canvas {
                     } else {
                         NAMES[f.players[winner].fighter].to_owned()
                     };
-                    self.letters(480., 324., &name, [26., 28.], true, WHITE);
+                    self.letters(480., 300., &name, [26., 28.], true, WHITE);
                 }
                 if f.finished() && n >= 45 && many {
                     self.footer(if g.party.online() {
