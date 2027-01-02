@@ -539,17 +539,15 @@ impl Canvas {
             }
             Phase::Ready(_) => {}
             Phase::Result(n) => {
-                let (page, row) = if f.winner().is_none() {
-                    (pic::DRAW, 0.)
-                } else if f.ring_out {
-                    (pic::RED, 0.)
-                } else if f.time == 0 && f.limit != 0 {
-                    (pic::RED, 64.)
+                let within = |[from, to]: [u16; 2]| (from..to).contains(&n);
+                let word = if f.timeout() {
+                    within(fight::TIMEOUT).then_some((pic::RED, 64., 0.))
                 } else {
-                    (pic::KO, 192.)
+                    let (page, row) = if f.ring_out { (pic::RED, 0.) } else { (pic::KO, 192.) };
+                    (n < 118).then(|| (page, row, 374. * 0.75f32.powi(i32::from(n / 2))))
                 };
-                if n < 118 {
-                    let slide = 374. * 0.75f32.powi(i32::from(n / 2));
+                let draw = f.winner().is_none() && within(fight::DRAW);
+                if let Some((page, row, slide)) = word.or(draw.then_some((pic::DRAW, 0., 0.))) {
                     self.piece(page, [0., row, 256., 64.], [128. + slide, 80., 256., 64.], FULL_TINT);
                     if let Some(time) = f.record {
                         let font = [pic::WIDE, pic::WIDE_GOLD, pic::WIDE_RED, pic::WIDE_GREEN][usize::from(n / 20 % 4)];
@@ -658,8 +656,12 @@ impl Canvas {
                 let x = at(63., 64.);
                 self.small(pic::PLAIN, x, 35., &text[..zeros], 8., [255, 255, 255, 80]);
                 self.small(pic::PLAIN, x + 8. * zeros as f32, 35., &text[zeros..], 8., FULL_TINT);
+                // That of a round the time ended shows after the word.
+                let late = f.timeout() && matches!(f.phase, Phase::Result(n) if n < fight::TIMEOUT[1] + 4);
+                let won = late && f.winner().is_none_or(|w| w == i);
+                let wins = f.wins[i] - u8::from(won);
                 for k in 0..f.goal {
-                    let src = if k < f.wins[i] { 8. } else { 0. };
+                    let src = if k < wins { 8. } else { 0. };
                     self.piece(
                         pic::BLUE,
                         [src, 8., 8., 8.],

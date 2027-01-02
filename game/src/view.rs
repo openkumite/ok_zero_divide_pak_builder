@@ -280,7 +280,7 @@ impl View {
                 look.broken = broken.fold(0, |all, n| all | 1 << n);
             }
             if let Phase::Result(n) = shot.phase
-                && !p.alive()
+                && let Some(n) = f.gone(i, n)
             {
                 look.size = 1. - ease((f32::from(n) - f32::from(fight::GONE[0])) / f32::from(fight::GONE[1]));
             }
@@ -331,7 +331,8 @@ impl View {
     }
     /// The disc's effects turn to the camera.
     fn sprites(&mut self, scene: &mut Scene, shot: &Snapshot, arena: usize) -> Result<()> {
-        const MANY: usize = crate::effects::MOST + 16;
+        // Two squares for a sprite.
+        const MANY: usize = (crate::effects::MOST + 16) * 2;
         let sheet = if let Some(sheet) = &self.sheet {
             sheet
         } else {

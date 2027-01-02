@@ -9,7 +9,6 @@ pub const SPARKS: u8 = 0;
 pub const CHIP: u8 = 1;
 pub const PUFF: u8 = 2;
 pub const BURST: u8 = 3;
-pub const GLOW: u8 = 4;
 pub const RAY: u8 = 5;
 pub const TRAIL: u8 = 6;
 pub const BLAST: u8 = 7;
@@ -47,9 +46,9 @@ impl Spark {
         match self.kind {
             SPARKS | TRAIL => 6,
             CHIP => 24,
-            PUFF => 9,
+            PUFF => 8,
             BURST => 14,
-            GLOW | RAY => 16,
+            RAY => 16,
             FLAME => 31,
             _ => 20,
         }
@@ -64,6 +63,9 @@ impl Spark {
         if self.kind == FLAME {
             // A breath loses a fortieth of its first speed a step.
             self.speed *= 1. - 1. / (41. - f32::from(self.age));
+        }
+        if self.kind == PUFF {
+            self.speed *= 0.9;
         }
         if self.kind == CHIP {
             self.speed.y -= WEIGHT;
@@ -99,7 +101,7 @@ pub fn scenery(arena: usize, ticks: u32) -> Vec<Spark> {
             birds.chain([round(NECK, ticks / 2 % 30, 90. - seconds * 2.65, 100., 1.7)]).collect()
         }
         6 => {
-            let fire = |(n, [x, z]): (u32, [f32; 2])| far(FIRE, (ticks / 2 + n * 5) % 12, [x, 11.3, z], 40.);
+            let fire = |(n, [x, z]): (u32, [f32; 2])| far(FIRE, (ticks / 2 + n * 5) % 12, [x, 11.45, z], 32.);
             let corners = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|c| c.map(|c: f32| c * 27.34));
             (0..).zip(corners).map(fire).collect()
         }
@@ -160,35 +162,34 @@ impl Effects {
         }
     }
     pub fn add(&mut self, kind: u8, place: Vec3, speed: Vec3) {
+        self.later(0, kind, place, speed);
+    }
+    /// One that shows `wait` steps from now.
+    fn later(&mut self, wait: u8, kind: u8, place: Vec3, speed: Vec3) {
         if self.sparks.len() < MOST {
-            self.sparks.push(Spark::new(kind, place, speed));
+            self.sparks.push(Spark { wait, ..Spark::new(kind, place, speed) });
         }
     }
     pub fn hit(&mut self, at: Vec3, down: bool) {
-        for _ in 0..4 {
-            let way = self.way();
-            self.add(PUFF, at + way * 0.05, way * 0.045);
+        for wait in [1, 1, 2, 2, 2] {
+            let way = self.way() * (0.6 + 0.6 * self.random());
+            self.later(wait, PUFF, at + way * 0.35 * f32::from(wait - 1), way * 0.11);
         }
+        let way = self.way() * 0.06;
+        self.add(CHIP, at, way);
         if down {
             self.add(BURST, at, Vec3::ZERO);
         }
     }
     pub fn guard(&mut self, at: Vec3) {
-        self.add(GLOW, at, Vec3::ZERO);
-        for _ in 0..3 {
-            let way = self.way();
-            self.add(CHIP, at, way * 0.07 + Vec3::Y * 0.03);
-        }
+        self.later(1, SPARKS, at, Vec3::ZERO);
     }
     /// A shot bursts three times at once, and twice more behind.
     pub fn blast(&mut self, at: Vec3) {
         for (wait, n) in [(0, 3), (5, 2)] {
             for _ in 0..n {
                 let place = at + self.way() * 0.4;
-                self.add(BURST, place, Vec3::ZERO);
-                if let Some(s) = self.sparks.last_mut().filter(|s| s.place == place) {
-                    s.wait = wait;
-                }
+                self.later(wait, BURST, place, Vec3::ZERO);
             }
         }
     }
@@ -234,29 +235,34 @@ impl Sheet {
         anyhow::ensure!(kinds.len() == 17 && kinds.iter().all(|k| !k.is_empty()), "Effects are missing");
         Ok(Self { kinds })
     }
-    /// The squares of all sprites, those that cover and those that shine apart. `right` and `up` are the picture's.
+    /// The squares of all sprites, two each: its solid colours and those that may be blended. Those that cover and
+    /// those that shine are apart. `right` and `up` are the picture's.
     pub fn quads(&self, sparks: &[Spark], mix: f32, right: Vec3, up: Vec3) -> [Vec<Vertex>; 2] {
         let mut out = [vec![], vec![]];
         for s in sparks.iter().filter(|s| s.wait == 0) {
             let frames = &self.kinds[usize::from(s.kind)];
             let [page, flags, x, y, w, h, u, v, uw, vh] = frames[usize::from(s.age) % frames.len()];
-            let (shines, color) = match flags >> 4 & 7 {
-                0 => (0, [1.; 4]),
+            let solid = (0, [1.; 4]);
+            let blended = match flags >> 4 & 7 {
+                0 => solid,
                 1 => (0, [1., 1., 1., 0.5]),
                 3 => (1, [1.; 4]),
                 _ => (1, [0.25, 0.25, 0.25, 1.]),
             };
             let at = s.place - s.speed * (1. - mix);
-            let corner = |across: bool, down: bool| {
+            let corner = |half: f32, color, across: bool, down: bool| {
                 let part = |from: i16, size: i16, on: bool| f32::from(from + if on { size } else { 0 });
                 let pos = at + right * part(x, w, across) * WIDE * s.size - up * part(y, h, down) * TALL * s.size;
                 let uv = [
-                    (f32::from(page % 4) * 256. + part(u, uw, across)) / 1024.,
+                    (f32::from(page % 4) * 256. + part(u, uw, across)) / 2048. + half,
                     (f32::from(page / 4) * 256. + part(v, vh, down)) / 1024.,
                 ];
                 Vertex { pos: pos.into(), uv, color, material: [1.; 4], normal: [0.; 4] }
             };
-            out[shines].extend([corner(false, false), corner(true, false), corner(true, true), corner(false, true)]);
+            for (half, (shines, color)) in [(0., solid), (0.5, blended)] {
+                let sides = [(false, false), (true, false), (true, true), (false, true)];
+                out[shines].extend(sides.map(|(across, down)| corner(half, color, across, down)));
+            }
         }
         out
     }
@@ -281,7 +287,7 @@ impl Sounds {
     /// The file, how loud and how fast.
     pub fn of(&self, id: u8) -> Option<(String, f32, f32)> {
         let &[sample, volume, pitch] = self.0.get(usize::from(id))?;
-        let volume = if volume < 0 { 0.7 } else { f32::from(volume) / 16383. };
+        let volume = if volume < 0 { 0.33 } else { f32::from(volume) / 29000. };
         let speed = if pitch < 0 { 1. } else { f32::from(pitch) / 4096. * 44100. / rate(sample) };
         Some((format!("sounds/effect_{sample:02}.flac"), volume, speed))
     }
