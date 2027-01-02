@@ -223,6 +223,11 @@ fn arrival(way: &[[f32; 4]], t: f32) -> [f32; 3] {
     })
 }
 
+/// Where a round's winner is seen from: how far to the side of where they look, how far away and how high.
+pub fn spot(clock: u32) -> [f32; 3] {
+    let part = |n: u32| ((clock + 1).wrapping_mul(n) >> 16) as f32 / 65535.;
+    [(part(0x9E37_79B9) - 0.5) * std::f32::consts::PI, 2. + 2. * part(0x85EB_CA77), 0.4 + 0.8 * part(0xC2B2_AE3D)]
+}
 /// How much of the camera's way is left after some ticks: an eighth less at each step.
 fn nearer(ticks: u16) -> f32 {
     0.875f32.powf(f32::from(ticks) / 2.)
@@ -649,22 +654,21 @@ impl View {
             let [eye, aim] = aside(angle, age as f32, at, axis, f.edge);
             return self.show(eye, aim, at, shot.ticks);
         }
-        let mut mid = (at[0] + at[1]) * 0.5;
-        let mut gap = at[0].distance(at[1]);
+        let mid = (at[0] + at[1]) * 0.5;
+        let gap = at[0].distance(at[1]);
         let over = [0, 1].map(|i| overhang(&shot.players[i], shot.mix));
-        let mut edge = over[0].max(over[1]);
+        let edge = over[0].max(over[1]);
         // Seen from outside the ring, a fighter below its edge is not behind the floor.
-        let mut side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
-        let mut rise = lift.max(0.);
+        let side = (over[0] - over[1]) * (at[1] - at[0]).dot(axis).signum() * 1.05;
+        let rise = lift.max(0.);
         let mut end = 0.;
-        // The winner alone, in the middle.
+        // The winner alone, from somewhere before them.
+        let mut pride = [Vec3::ZERO; 2];
         if let (Phase::Result(n), Some(w), None) = (phase, f.winner(), f.last_words()) {
             end = 1. - nearer(n.saturating_sub(fight::POSE));
-            mid = mid.lerp(at[w], end);
-            gap *= 1. - end;
-            edge *= 1. - end;
-            side *= 1. - end;
-            rise *= 1. - end;
+            let [turn, away, high] = spot(f.clock);
+            let ahead = Vec2::from_angle(turn).rotate(crate::player::facing(shot.players[w].heading));
+            pride = [xyz(at[w] + ahead * away, high), xyz(at[w], 1.5)];
         }
         // The disc's distance, farther away on a screen narrower than its own; it comes closer slowly.
         let need = ((0.58 + gap * 1.03) * (4. / 3. / aspect).max(1.)).max(3.58) + rise * 0.9 + edge * 1.8;
@@ -696,12 +700,7 @@ impl View {
             let eye = xyz(mid + orbit * distance, height * 0.56 + distance * 0.25);
             return self.show(eye, xyz(mid, height * 0.5), at, shot.ticks);
         }
-        let close = f.winner().map_or(0., |w| {
-            // From in front of the winner's shoulder.
-            let ahead = crate::player::facing(shot.players[w].heading);
-            axis.perp().angle_to(ahead) * 0.6
-        });
-        let angle = side + f.progress().map_or(turn + close * end, |t| 0.53 - 0.83 * t);
+        let angle = side + f.progress().map_or(turn, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
         let center = (near * 0.205).max(1.17) + rise * 0.54 - edge * 0.8;
         let eye = xyz(mid + orbit * distance, center - 0.12 + edge * 0.6);
@@ -716,7 +715,9 @@ impl View {
             return self.show(eye, xyz(mid, center), at, shot.ticks);
         }
         let [from, to] = self.enter(f, axis);
-        self.show(eye + from, xyz(mid, center) + to, at, shot.ticks)
+        // It flies straight, and may pass close by.
+        let (eye, aim) = (eye.lerp(pride[0], end), xyz(mid, center).lerp(pride[1], end));
+        self.show(eye + from, aim + to, at, shot.ticks)
     }
 
     /// Where the camera and what it looks at still are from their places.

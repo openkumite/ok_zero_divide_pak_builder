@@ -1420,3 +1420,13 @@ fn a_tail_swings_in_one_piece_and_over_the_floor() {
     }
     assert!(crate::gear::of("assets/fighters/io_1_shadow.glb").is_empty());
 }
+
+#[test]
+fn winners_are_seen_from_all_over() {
+    let all: Vec<_> = (0..600).map(crate::view::spot).collect();
+    let range = |n: usize| (all.iter().map(|s| s[n]).fold(9., f32::min), all.iter().map(|s| s[n]).fold(-9., f32::max));
+    for (n, (from, to)) in [(-1.571, 1.571), (2., 4.), (0.4, 1.2)].into_iter().enumerate() {
+        let (low, high) = range(n);
+        assert!(low >= from && high <= to && high - low > 0.95 * (to - from), "{n}: {low} {high}");
+    }
+}
