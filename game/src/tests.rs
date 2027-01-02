@@ -1430,3 +1430,35 @@ fn winners_are_seen_from_all_over() {
         assert!(low >= from && high <= to && high - low > 0.95 * (to - from), "{n}: {low} {high}");
     }
 }
+
+#[test]
+fn a_boss_lies_there_for_its_last_words() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut f = Fight::new(Mode::Arcade, [0, 8])?;
+    f.boss = Some(0);
+    f.players[1].hp = -1;
+    assert_eq!(f.gone(1, 100), Some(100));
+    f.wins[f.seat] = f.goal;
+    assert_eq!(f.gone(1, 100), None);
+    Ok(())
+}
+
+#[test]
+fn the_last_boss_follows_whom_it_knocks_out() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    for (boss, falls) in [(9, true), (8, false)] {
+        let mut f = Fight::new(Mode::Arcade, [0, boss])?;
+        f.phase = Phase::Result(1);
+        f.players[0].out = true;
+        f.players[1].pos.x = f.edge + 0.5;
+        for _ in 0..200 {
+            f.tick(&Input::default());
+        }
+        assert_eq!((f.winner(), f.players[1].placed(1.).1 < -10.), (Some(1), falls));
+    }
+    Ok(())
+}

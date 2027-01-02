@@ -88,6 +88,8 @@ pub struct Player {
     pub praise: (u8, u8),
     pub ledge: Option<Ledge>,
     pub out: bool,
+    /// How far it went down after the one it knocked out of the ring: 0 or less.
+    pub sunk: f32,
     /// Damage a throw does on landing.
     pub pending: Option<[i32; 2]>,
     pub landed: Option<[i32; 2]>,
@@ -153,6 +155,7 @@ impl Player {
             praise: (0, 0),
             ledge: None,
             out: false,
+            sunk: 0.,
             pending: None,
             landed: None,
             previous: None,
@@ -167,7 +170,7 @@ impl Player {
         // A half turn between two moves swaps the pose too: it is not a movement.
         let turned = if turned.abs() > TURN / 4 { 0. } else { turned as f32 * (1. - mix) };
         let angle = (self.heading as f32 - turned) / TURN as f32 * std::f32::consts::TAU;
-        (pos.lerp(self.pos, mix), (height + (self.height - height) * mix) * UNIT, -angle)
+        (pos.lerp(self.pos, mix), (height + (self.height + self.sunk - height) * mix) * UNIT, -angle)
     }
     /// The motion it is in, `mix` of the way from the last step to this one, and the seconds into it; then the one it
     /// comes from, the seconds into that, and how much of this one is seen already.
@@ -184,7 +187,7 @@ impl Player {
         self.last.0 += by;
     }
     pub fn remember(&mut self) {
-        self.last = (self.pos, self.height, self.heading);
+        self.last = (self.pos, self.height + self.sunk, self.heading);
         self.since = self.frame;
     }
     pub fn grounded(&self) -> bool {

@@ -417,6 +417,7 @@ impl View {
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
             m.lean = Vec2::new(0., LEAN[arena]);
+            m.floor = if p.sunk < 0. { f.ground * UNIT } else { 0. };
             m.tick = shot.ticks;
             m.run(shot.ticks)?;
             m.cast = if arena == fight::GRID { [0., 0.753, 0.125, 1.] } else { [0., 0., 0., 1.] };
@@ -644,7 +645,11 @@ impl View {
             let p = &shot.players[i];
             return self.show(fight::seen(at[i], p.push), xyz(at[i], p.placed(shot.mix).1), at, shot.ticks);
         }
-        if let (Some(_), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
+        if let (Some(i), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
+            if shot.players[w].sunk < 0. {
+                let down = shot.players[w].placed(shot.mix).1;
+                return self.show(fight::seen(at[w], shot.players[i].push), xyz(at[w], down), at, shot.ticks);
+            }
             let eye = at[w] + crate::player::facing(shot.players[w].heading) * 2.3;
             return self.show(xyz(eye, 1.35), xyz(at[w], 0.98), at, shot.ticks);
         }

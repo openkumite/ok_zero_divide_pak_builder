@@ -215,7 +215,7 @@ pub struct Fight {
     pub breaks: bool,
     /// There is water on the floor.
     pub wet: bool,
-    ground: f32,
+    pub ground: f32,
     pub edge: f32,
     pub camera: crate::settings::Camera,
     pub health: [u8; 2],
@@ -909,6 +909,11 @@ impl Fight {
         if p.pos.abs().max_element() < edge || p.ledge.is_some() || p.out {
             return;
         }
+        // XTAL rolls on and follows the one it knocked out, its round won.
+        if gone && !playing && p.fighter == 9 && p.hp >= 0 {
+            p.sunk = (p.sunk - (16. * -p.sunk).sqrt() - 4.).max(self.ground);
+            return;
+        }
         if self.mode == Mode::Practice || (!playing && p.hp >= 0) {
             p.pos = p.pos.clamp(Vec2::splat(-edge + 0.01), Vec2::splat(edge - 0.01));
             return;
@@ -1426,7 +1431,8 @@ impl Fight {
                 LANDED + p.rest.min(200) * 2 + (self.ticks % 2) as u16
             });
         }
-        if p.alive() { lost.then_some(n + GONE[0] - TIMEOUT[0]) } else { Some(n) }
+        // A boss lies there to say its last words.
+        if p.alive() { lost.then_some(n + GONE[0] - TIMEOUT[0]) } else { self.last_words().is_none().then_some(n) }
     }
     /// The points a winner gets for the life it has left.
     pub fn bonus(&self, i: usize) -> u32 {
