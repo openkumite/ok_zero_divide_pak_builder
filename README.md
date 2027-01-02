@@ -97,6 +97,10 @@ After the tower's ending, a time or a score among the best sixteen asks for your
 the letters, a button takes one, END finishes. This needs MATCH POINT 2, like on the disc. RECORD in the options
 shows both rankings, and how each unit did in versus matches.
 
+REPLAY in the options keeps up to 15 rounds. With REPLAY SAVE ON every round asks whether to keep it. Mark rounds with
+DATA SELECT and press START to watch them, from the AUTO, PLAYER, FREE (turn it with the directions) or NORMAL camera.
+A release that changes the rules of a fight can play an older round differently.
+
 At the end of a match, I replays the finish at half speed. Enter returns to the result.
 
 A standing guard stops high and mid attacks, a low guard stops low ones and ducks high ones, and
@@ -153,8 +157,8 @@ differences are possible.
 Specific to this pak are the CPU opponent (it enters the disc's commands, but how it chooses them
 is not the disc's), the multiplayer pages and display, and the speed of WILD3's shots. The menus, the
 camera, the effects and the light of the arenas are written after what the disc's game shows, with its
-own pictures and sounds. The memory card's pages and the disc's replays are not implemented: the
-rankings and the units' records save themselves. Where the birds, the long neck and the candles' fire of arenas
+own pictures and sounds. The disc's CARD SAVE LOAD is not needed: the
+rankings, the units' records and the kept rounds save themselves. Where the birds, the long neck and the candles' fire of arenas
 6 and 7 are is set by eye.
 
 ## Development

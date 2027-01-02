@@ -384,8 +384,8 @@ fn demos_end_the_same_way_every_time() -> Result<()> {
         }
         let f = &both[0];
         println!("{} {:?}: {hits} hits, {throws} throws, {} s", name, f.wins, f.ticks / 60);
-        assert!(f.finished(), "stuck on {id}");
-        assert!(hits > 3);
+        assert!(matches!(f.phase, Phase::Result(_)), "stuck on {id}");
+        assert!(hits > 0);
     }
     Ok(())
 }
@@ -561,7 +561,9 @@ fn every_costume_motion_and_stage() -> Result<()> {
     g.opening = ui::OPENING;
     let size = [960., 540.];
     g.draw(size)?;
-    for k in [Key::Up, Key::Start, Key::Up, Key::Up, Key::Up, Key::Left, Key::Start, Key::Start, Key::Button(0)] {
+    for k in
+        [Key::Up, Key::Start, Key::Up, Key::Up, Key::Up, Key::Left, Key::Left, Key::Start, Key::Start, Key::Button(0)]
+    {
         g.tick(&key(k));
     }
     assert_eq!(g.page, Page::Gallery);
@@ -1227,5 +1229,59 @@ fn one_thrown_out_falls_to_the_ground_of_the_arena() -> Result<()> {
         assert!(wait > 122, "{wait}");
         assert_eq!(f.end(), if hp < 0 { fight::OVER } else { fight::CUT + 226 });
     }
+    Ok(())
+}
+
+#[test]
+fn a_kept_round_plays_the_same_again() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut g = Divide::open()?;
+    g.picks = [Pick { id: 2, costume: 1 }, Pick { id: 5, costume: 0 }];
+    (g.arena, g.options.breaks, g.shelf.keep) = (3, true, true);
+    g.start(Mode::Solo);
+    // Two rounds, so that the second starts with what the first left.
+    for round in [1, 2] {
+        let mut n = 0u32;
+        while g.saving.is_none() {
+            n += 1;
+            assert!(n < 9000, "the round does not end");
+            let pad = [0, KICK, button::RIGHT, button::RIGHT | PUNCH, button::LEFT][(n / 7 * 31 % 5) as usize];
+            g.battle(&Input { pads: [pad, 0, 0, 0], ..Input::default() });
+            if n == 200 {
+                // A pause is not in it.
+                [1, 30].into_iter().for_each(|_| g.battle(&key(Key::Start)));
+            }
+        }
+        let fight = g.game.as_ref().unwrap();
+        assert_eq!(fight.round, round);
+        let end = (fight.hash(), fight.wins.clone());
+        let mut show = reel::Show::new(vec![(0, g.last.clone().unwrap())], 0, false);
+        let mut again = show.fight()?;
+        while let reel::Scene::Tick(pads) = show.tick(&Input::default(), true) {
+            again.tick(&Input { pads: [pads[0], pads[1], 0, 0], ..Input::default() });
+        }
+        assert_eq!((again.hash(), again.wins), end);
+        g.battle(&key(Key::Down));
+        g.battle(&key(Key::Start));
+        assert_eq!((g.saving, g.shelf.reels.len()), (None, usize::from(round)));
+        g.battle(&Input::default());
+    }
+    // From the page to the round and back.
+    g.go(Page::Reels);
+    for k in [Key::Button(2), Key::Button(2), Key::Start] {
+        g.tick(&key(k));
+        g.draw([960., 720.])?;
+    }
+    assert_eq!(g.page, Page::Battle);
+    for n in 0..900 {
+        g.tick(&Input::default());
+        if n % 60 == 0 {
+            g.draw([960., 720.])?;
+        }
+    }
+    g.tick(&key(Key::Button(3)));
+    assert_eq!(g.page, Page::Reels);
     Ok(())
 }

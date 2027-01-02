@@ -1,7 +1,7 @@
 //! Session settings.
 use crate::cycle;
 
-/// The disc's rows. The last but two was for the memory card, the last for replays.
+/// The disc's rows. The last but two was for the memory card.
 pub const ITEMS: [&str; 11] = [
     "COM LEVEL",
     "MATCH POINT",
@@ -13,11 +13,12 @@ pub const ITEMS: [&str; 11] = [
     "RECORD",
     "EXTRA",
     "KEY SETTING",
-    "BONUS",
+    "REPLAY",
 ];
 pub const LEVELS: [&str; 3] = ["EASY", "NORMAL", "HARD"];
 pub const RECORD: usize = 7;
 pub const EXTRA: usize = 8;
+pub const REPLAY: usize = 10;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Camera {
@@ -90,7 +91,6 @@ impl Settings {
             5 => self.music = !self.music,
             6 => self.breaks = !self.breaks,
             9 => self.classic = !self.classic,
-            10 => self.bonus = !self.bonus,
             _ => {}
         }
     }
@@ -112,7 +112,6 @@ impl Settings {
                     "4 BUTTON"
                 }
             }
-            10 => toggle(self.bonus),
             _ => "",
         }
         .to_string()

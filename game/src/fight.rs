@@ -67,7 +67,7 @@ pub const GRAB: u16 = 2;
 pub const KICK: u16 = 4;
 pub const PUNCH: u16 = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Mode {
     Arcade,
     Solo,
@@ -216,9 +216,13 @@ pub struct Fight {
     /// There is water on the floor.
     pub wet: bool,
     ground: f32,
-    edge: f32,
+    pub edge: f32,
     pub camera: crate::settings::Camera,
-    health: [u8; 2],
+    pub health: [u8; 2],
+    /// A question keeps the end of the round.
+    pub hold: bool,
+    /// From where it is seen, and for how long, when not from the side.
+    pub angle: Option<(crate::reel::Angle, u32)>,
     pub paused: bool,
     /// Ticks of the pause so far.
     pub rest: u32,
@@ -410,6 +414,8 @@ impl Fight {
             edge: EDGE,
             camera: Default::default(),
             health: [100; 2],
+            hold: false,
+            angle: None,
             paused: false,
             rest: 0,
             pads: vec![vec![0; 64]; n],
@@ -1302,11 +1308,11 @@ impl Fight {
                         self.add(i, self.bonus(i));
                     }
                 }
-                if n >= self.end() {
-                    if !self.finished() {
-                        self.restart(true)
-                    } else if self.mode == Mode::Demo {
+                if n >= self.end() && !self.hold {
+                    if self.mode == Mode::Demo {
                         return Event::Leave;
+                    } else if !self.finished() {
+                        self.restart(true)
                     } else if self.mode == Mode::Arcade && !self.lost() {
                         return Event::Continue;
                     }
