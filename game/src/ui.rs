@@ -570,7 +570,7 @@ impl Canvas {
         if gone == 1. {
             for (i, pick) in g.picks.iter().enumerate().take(windows) {
                 let x = 24. + 280. * i as f32;
-                self.fill([x, 168., 185., 45.], [22, 24, 30, 255]);
+                self.fill([x, 168., 185., 45.], [32, 32, 32, 128]);
                 self.frame([x, 168., 185., 45.], if i == 0 { [0, 0, 130, 255] } else { [130, 0, 0, 255] });
                 let [kind, main, second, units] = crate::DATA[pick.id];
                 let lines = [(5., "TYPE:", kind), (5., "MAIN:", main), (6., "SUB:", second), (4., "N.O.U:", units)];
@@ -581,7 +581,9 @@ impl Canvas {
             }
             return;
         }
-        if duel || g.arcade() {
+        if g.chosen > 0 {
+            // Nothing is counted any more.
+        } else if duel || g.arcade() {
             let left = crate::SELECT_TICKS.saturating_sub(g.clock);
             self.big(pic::WIDE, 232., 127., &format!("{:02}", left / 60), FULL_TINT);
             self.small(pic::PLAIN, 265., 135., &format!("{:02}", left % 60 * 100 / 60), 7., FULL_TINT);
@@ -599,12 +601,20 @@ impl Canvas {
             self.piece(11 + i as u32, [0., 0., 256., 256.], [x, y, w, h], FULL_TINT);
             let (a, b) = (g.picks[if duel { 0 } else { side }].id == i, duel && g.picks[1].id == i);
             let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|[x, y]| self.spot([x, y, 0., 0.]));
-            let blink = if (g.clock / 8).is_multiple_of(2) { 255 } else { 120 };
-            for (on, skip, color) in [(a, 2, [20, 30, 255, 120]), (b, 0, [255, 40, 10, 120])] {
-                if on {
-                    let three = (0..4).filter(|n| *n != skip).map(|n| [corners[n][0], corners[n][1]]).collect();
+            // The edge goes to yellow and back.
+            let glow = ((g.clock % 48) as i32 - 24).unsigned_abs() as u8 * 8;
+            let marks = [
+                (a, 2, [0, 0, 128, 128], [glow, glow, 189 - glow.min(189), 255]),
+                (b, 0, [128, 0, 0, 128], [189, glow, 0, 255]),
+            ];
+            for (on, skip, color, edge) in marks {
+                if on && g.chosen == 0 {
+                    let three: Vec<_> = (0..4).filter(|n| *n != skip).map(|n| [corners[n][0], corners[n][1]]).collect();
+                    for n in 0..3 {
+                        let ends = [three[n], three[(n + 1) % 3]];
+                        self.list.push(Draw::Line { ends, width: self.dot[1], color: edge });
+                    }
                     self.list.push(Draw::Polygon { corners: three, color });
-                    self.frame([x, y, w, h], [color[0], color[1], color[2], blink]);
                 }
             }
             self.emblem(i, x + w * 0.5, 220., (size * 2. * 255.).min(255.) as u8);
@@ -661,8 +671,8 @@ impl Canvas {
             let ends = line.map(|p| self.spot([p.x, p.y, 0., 0.])).map(|[x, y, ..]| [x, y]);
             self.list.push(Draw::Line { ends, width: self.dot[1] * 0.8, color });
         }
-        let text = |s: &mut Self, x: f32, y: f32, t: &str| s.small(pic::PLAIN, x, y, t, 8., FULL_TINT);
-        let right = |s: &mut Self, x: f32, y: f32, t: String| text(s, x - 8. * t.len() as f32, y, &t);
+        let text = |s: &mut Self, x: f32, y: f32, t: &str| s.small(pic::PLAIN, x, y, t, 7., FULL_TINT);
+        let right = |s: &mut Self, x: f32, y: f32, t: String| text(s, x - 7. * t.len() as f32, y, &t);
         text(self, 32., 104., "TIME");
         right(self, 105., 112., clock(g.arcade_time));
         text(self, 32., 120., "SCORE");

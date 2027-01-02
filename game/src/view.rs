@@ -37,9 +37,9 @@ fn overhang(p: &Player, mix: f32) -> f32 {
 const SOLID: f32 = 14.;
 /// Where the way through the tower starts, and the color of what is beaten.
 const PORT: Vec3 = Vec3::new(293., 208., 0.);
-const BEATEN: Vec3 = Vec3::new(0., 0., 1.);
+const BEATEN: Vec3 = Vec3::new(0., 0., 1.25);
 /// What is not reached yet.
-const GREY: Vec3 = Vec3::splat(0.29);
+const GREY: Vec3 = Vec3::splat(0.43);
 /// The rings' degrees when the map comes, and how many they turn back in a second.
 const TURN: [f32; 2] = [85., 26.37];
 /// The lines' number among `backs`.
@@ -59,6 +59,10 @@ fn lined() -> Scene {
 /// A color under the menus' one lamp.
 fn lit(normal: Vec3, color: Vec3) -> [f32; 4] {
     (color * (0.44 + 0.98 * normal.dot(Vec3::new(-0.43, 0.76, 0.49)).max(0.))).min(Vec3::ONE).extend(1.).into()
+}
+/// The map's solids stand under another, higher one.
+fn high(normal: Vec3, color: Vec3) -> [f32; 4] {
+    (color * (0.39 + 0.6 * normal.dot(Vec3::new(-0.24, 0.92, 0.31)).max(0.))).min(Vec3::ONE).extend(1.).into()
 }
 fn solid() -> (Vec<Vertex>, Vec<u32>) {
     let long = (1. + 5f32.sqrt()) * 0.5;
@@ -785,7 +789,7 @@ impl View {
             self.back(&mut scene, i as u32, "select_05_pal02", window, [0., 0., 0.5, 0.5], [1.; 4], units * 2.25)?;
             let tick = ticks[i];
             let dir = if i == 0 { 1. } else { -1. };
-            let angle = if locked[i] { 0. } else { (tick as f32).to_radians() };
+            let angle = if locked[i] { 0. } else { -(tick as f32).to_radians() };
             let model = if pick.id < crate::STANDARD {
                 let m = self.load(i + 1, data.portrait(pick.id)?)?;
                 // How high each is and how large (measured in the running game, as the camera before it).
@@ -970,7 +974,7 @@ impl View {
         self.back(&mut scene, 3, "map_frames", [16., 16., 256., 256.], [0., 0., 1., 1.], [1.; 4], units)?;
         let (solid, face) = (self.solid.as_ref().context("No solid")?, self.face.as_ref().context("No face")?);
         // One unit is one line of the disc's picture, and a dot is 0.625 of it wide.
-        let mut put = |n: u32, piece: &[Vertex], at: Vec3, turn: Quat, size: f32, color: Vec3| {
+        let mut put = |which: u32, piece: &[Vertex], at: Vec3, turn: Quat, size: f32, color: Vec3| {
             let mat = Mat4::from_scale(Vec3::splat(units))
                 * Mat4::from_translation(Vec3::new((at.x - 256.) * 0.625, 120. - at.y, at.z))
                 * Mat4::from_scale(Vec3::new(SLIM, 1., 1.) * size)
@@ -979,10 +983,10 @@ impl View {
             for v in &mut points {
                 v.pos = mat.transform_point3(v.pos.into()).into();
                 let n = mat.transform_vector3(Vec3::from_slice(&v.normal[..3])).normalize_or(Vec3::Y);
-                v.color = lit(n, color);
+                v.color = if which == 0 { lit(n, color) } else { high(n, color) };
             }
-            ensure!(scene::mesh_move(FACE + n, &points), "Cannot pose the map");
-            scene.meshes.push(FACE + n);
+            ensure!(scene::mesh_move(FACE + which, &points), "Cannot pose the map");
+            scene.meshes.push(FACE + which);
             Ok(mat)
         };
         let t = clock as f32 / 60.;
@@ -991,7 +995,7 @@ impl View {
             * Quat::from_rotation_x(0.17)
             * Quat::from_rotation_z(0.056);
         put(0, face, Vec3::new(198., 53., 0.), Quat::IDENTITY, 43., Vec3::ONE)?;
-        let beat = [BEATEN, Vec3::X][seat];
+        let beat = [BEATEN, Vec3::X * 1.25][seat];
         put(11, solid, PORT, turned, SOLID, beat)?;
         let (level, ..) = crate::floor(beaten);
         let mut wire = vec![];
