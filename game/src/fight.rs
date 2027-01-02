@@ -23,6 +23,10 @@ pub const GO: u16 = 30;
 pub const POSE: u16 = 150;
 pub const WINNER: u16 = 290;
 pub const OVER: u16 = 348;
+/// When TIME OVER shows; DRAW, also after a K.O. of both; and the end of a round that nobody won.
+pub const TIMEOUT: [u16; 2] = [6, 126];
+pub const DRAW: [u16; 2] = [136, 256];
+const DRAWN: u16 = 260;
 /// How high the water stands on the fifth ring.
 const WATER: f32 = 0.37;
 /// The pose of the winner.
@@ -1185,8 +1189,10 @@ impl Fight {
             Phase::Ready(SET) => Some(0),
             Phase::Ready(n) if n + 60 == SET => Some(1),
             Phase::Ready(n) if n + 140 == SET => Some(2),
-            Phase::Result(0) if self.time != 0 || self.limit == 0 => Some(3),
-            Phase::Result(140) if self.winner().is_some() && !self.lost() => Some(12),
+            Phase::Result(0) if !self.timeout() => Some(3),
+            Phase::Result(n) if n == TIMEOUT[0] && self.timeout() => Some(5),
+            Phase::Result(n) if n == DRAW[0] && self.winner().is_none() => Some(4),
+            Phase::Result(140) if self.winner().is_some() && !self.lost() && !self.timeout() => Some(12),
             _ => None,
         };
         if let Some(h) = &mut self.impact {
@@ -1218,12 +1224,12 @@ impl Fight {
                 return if n == 1 { Event::Round } else { Event::None };
             }
             Phase::Result(n) => {
-                if n == POSE && !self.cheer() {
+                if n == POSE && self.winner().is_some() && !self.cheer() {
                     return Event::None;
                 }
                 self.phase = Phase::Result(n.saturating_add(1));
                 self.dissolve(n);
-                if n >= OVER {
+                if n >= self.end() {
                     if !self.finished() {
                         self.restart(true)
                     } else if self.mode == Mode::Demo {
@@ -1261,6 +1267,10 @@ impl Fight {
                 }
                 return Event::Finish(i);
             }
+            // A draw counts for both.
+            if self.players.len() == 2 {
+                self.wins.iter_mut().for_each(|w| *w += 1);
+            }
         }
         event
     }
@@ -1276,7 +1286,8 @@ impl Fight {
             p.grounded() && p.ledge.is_none() && self.rules[i].get(p.id).is_some_and(|m| m.kind() & 1 != 0)
         };
         self.late += 1;
-        if self.late < PATIENCE && !won.iter().all(free) {
+        let early = self.timeout() && self.late <= 15;
+        if early || self.late < PATIENCE && !won.iter().all(free) {
             return false;
         }
         for i in won {
@@ -1284,21 +1295,27 @@ impl Fight {
         }
         true
     }
-    /// The beaten one goes up in two waves of light.
+    /// The beaten one goes up in three waves of light.
     fn dissolve(&mut self, n: u16) {
-        if n.is_multiple_of(2) || !(matches!(n, 72..=100 | 132..=165)) {
-            return;
-        }
         for i in 0..self.players.len() {
             let p = &self.players[i];
-            if self.beaten(i) && (!p.out || p.height <= ABYSS) {
+            let bursts = self.gone(i, n).is_some_and(|n| n % 2 == 1 && matches!(n, 72..=88 | 106..=119 | 146..=158));
+            if bursts && (!p.out || p.height <= ABYSS) {
                 self.effects.rays(Vec3::new(p.pos.x, p.height * UNIT, p.pos.y));
             }
         }
     }
-    /// Knocked out: what is left of them goes.
-    pub fn beaten(&self, i: usize) -> bool {
-        matches!(self.phase, Phase::Result(_)) && !self.players[i].alive()
+    /// How long the beaten one has been gone, `n` ticks after the round: the time's loser does not fall first.
+    pub fn gone(&self, i: usize, n: u16) -> Option<u16> {
+        let lost = self.timeout() && self.winner().is_some_and(|w| w != self.side(i));
+        if self.players[i].alive() { lost.then_some(n + GONE[0] - TIMEOUT[0]) } else { Some(n) }
+    }
+    /// How long the end of a round is shown.
+    pub fn end(&self) -> u16 {
+        if self.winner().is_some() { OVER } else { DRAWN }
+    }
+    pub fn timeout(&self) -> bool {
+        self.limit != 0 && self.time == 0 && !self.ring_out
     }
     /// What all computers in a room must agree on.
     pub fn hash(&self) -> u32 {

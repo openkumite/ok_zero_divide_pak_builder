@@ -1063,6 +1063,46 @@ fn the_creature_goes_around_the_ring_and_the_flags_stay_on_their_poles() {
     }
 }
 #[test]
+fn puffs_end_with_their_last_picture() {
+    let mut e = crate::effects::Effects::default();
+    e.hit(glam::Vec3::Y, false);
+    let puffs = |e: &crate::effects::Effects| {
+        let shown = e.sparks.iter().filter(|s| s.kind == crate::effects::PUFF && s.wait == 0);
+        shown.map(|s| s.age).collect::<Vec<_>>()
+    };
+    let seen: Vec<_> = (0..11).map(|_| (puffs(&e), e.step()).0).collect();
+    assert_eq!(seen[..3], [vec![], vec![0, 0], vec![1, 1, 0, 0, 0]]);
+    // The sheet has eight: a ninth would be the first again.
+    assert_eq!(seen[8..], [vec![7, 7, 6, 6, 6], vec![7, 7, 7], vec![]]);
+}
+#[test]
+fn two_draws_end_a_match_and_the_loser_on_time_goes_at_once() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut f = fight(Mode::Versus, [0, 1], 3.)?;
+    for round in 1..=2 {
+        f.time = 1;
+        f.tick(&Input::default());
+        assert_eq!((f.phase, f.wins.as_slice()), (Phase::Result(0), &[round, round][..]));
+        let said: Vec<_> = (0..259)
+            .filter_map(|n| {
+                f.tick(&Input::default());
+                f.said.map(|v| (n, v))
+            })
+            .collect();
+        assert_eq!(said, [(6, 5), (136, 4)]);
+        assert_eq!(f.finished(), round == 2);
+        next_round(&mut f);
+    }
+    let mut f = fight(Mode::Versus, [0, 1], 3.)?;
+    f.players[1].hp -= 1;
+    f.time = 1;
+    assert_eq!(f.tick(&Input::default()), Event::Finish(0));
+    assert_eq!((f.gone(0, 6), f.gone(1, 6)), (None, Some(72)));
+    Ok(())
+}
+#[test]
 fn the_winner_poses_once_the_last_move_is_over() -> Result<()> {
     if !pak()? {
         return Ok(());

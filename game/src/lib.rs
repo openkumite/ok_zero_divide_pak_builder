@@ -233,7 +233,8 @@ struct Divide {
     paused: bool,
     yaw: f32,
     zoom: f32,
-    track: Option<usize>,
+    /// What was last asked for: a track, or silence.
+    track: Option<Option<usize>>,
 }
 fn cycle(i: usize, by: isize, count: usize) -> usize {
     (i as isize + by).rem_euclid(count as isize) as usize
@@ -246,7 +247,8 @@ fn touch_buttons() -> Vec<TouchButton> {
         .map(|(place, label, buttons)| TouchButton { place, label: label.into(), buttons })
         .collect()
 }
-fn play(id: u8, volume: f32) {
+fn play(id: u8) {
+    let volume = if id == CONFIRM { 0.26 } else { 0.45 };
     let path = format!("assets/sounds/effect_{id:02}.flac");
     sdk::sound_file(SoundFile { path: &path, volume, speed: 1., voice: None, loop_at: None });
 }
@@ -257,7 +259,7 @@ const CONFIRM: u8 = 14;
 /// The announcer.
 fn say(id: u8) {
     let path = format!("assets/sounds/voice_{id:02}.flac");
-    sdk::sound_file(SoundFile { path: &path, volume: 0.9, speed: 1., voice: None, loop_at: None });
+    sdk::sound_file(SoundFile { path: &path, volume: 0.42, speed: 1., voice: None, loop_at: None });
 }
 
 impl Divide {
@@ -355,20 +357,25 @@ impl Divide {
         })
     }
     fn music(&mut self) {
+        // The disc's table of which of its tracks an arena has.
+        const ARENAS: [usize; 10] = [5, 6, 16, 7, 9, 8, 10, 17, 18, 11];
         let n = match self.page {
-            Page::Title | Page::Options => 1,
-            Page::Battle | Page::Gallery => 5 + self.stage(),
-            Page::Clear => 3,
-            _ => 2,
+            Page::Title | Page::Options => None,
+            // It starts a moment after the first picture.
+            Page::Battle if self.game.as_ref().is_some_and(|g| g.round == 1 && g.ticks < 23) => None,
+            Page::Battle | Page::Gallery => ARENAS.get(self.stage()).copied(),
+            Page::Clear => Some(3),
+            _ => Some(14),
         };
         if self.track == Some(n) {
             return;
         }
         self.track = Some(n);
-        let file = self.data.music.get(n).filter(|_| self.options.music).map(|m| format!("assets/{}", m.file));
+        let file = n.and_then(|n| self.data.music.get(n)).filter(|_| self.options.music);
+        let file = file.map(|m| format!("assets/{}", m.file));
         sdk::music_file(file.as_deref().map(|path| MusicFile {
             path,
-            gain: 0.37,
+            gain: 0.84,
             looped: true,
             start: 0.,
             loop_at: 0.,
@@ -473,7 +480,7 @@ impl Divide {
     /// The match of two is over, and the game asks what comes next.
     fn asks(&self) -> bool {
         let Some(g) = &self.game else { return false };
-        let over = matches!(g.phase, Phase::Result(n) if n >= fight::OVER) && g.finished();
+        let over = matches!(g.phase, Phase::Result(n) if n >= g.end()) && g.finished();
         over && g.replay.is_none()
             && !matches!(g.mode, Mode::Demo | Mode::Party)
             && (g.mode != Mode::Arcade || g.lost())
@@ -502,7 +509,7 @@ impl Divide {
     fn party(&mut self, input: &Input) {
         if self.page == Page::Party {
             if input.keys.iter().any(|k| k.0 == 0) {
-                play(MOVE, 0.5);
+                play(MOVE);
             }
             match self.party.tick(input, &self.options) {
                 party::News::None => {}
@@ -538,10 +545,10 @@ impl Divide {
         match key {
             Key::Up | Key::Down => {
                 self.pause_choice = cycle(self.pause_choice, if key == Key::Up { -1 } else { 1 }, items.len());
-                play(MOVE, 0.5);
+                play(MOVE);
             }
             Key::Start | Key::Button(3) => {
-                play(CONFIRM, 0.5);
+                play(CONFIRM);
                 let Some(g) = &mut self.game else { return };
                 match items[self.pause_choice] {
                     "EXIT" => {
@@ -651,7 +658,7 @@ impl Divide {
                     self.go(Page::Party);
                     return;
                 }
-                if mode == Mode::Arcade && g.wins[0] == g.goal {
+                if mode == Mode::Arcade && g.wins[0] == g.goal && !g.lost() {
                     self.arcade_score = g.score[0];
                     self.beaten |= 1 << self.room;
                     if self.beaten.count_ones() as usize == ROOMS {
@@ -706,7 +713,7 @@ impl Divide {
                 Key::Button(2 | 3) | Key::Start => self.locked[side] = true,
                 _ => {}
             }
-            play(if self.locked[side] { CONFIRM } else { MOVE }, 0.5);
+            play(if self.locked[side] { CONFIRM } else { MOVE });
         }
         if self.clock >= SELECT_TICKS {
             self.locked = [true; 2];
@@ -725,7 +732,7 @@ impl Divide {
         let confirm = matches!(key, Key::Start | Key::Button(2 | 3));
         let back = key == Key::Back;
         if self.page != Page::Gallery {
-            play(if confirm { CONFIRM } else { MOVE }, 0.5);
+            play(if confirm { CONFIRM } else { MOVE });
         }
         match self.page {
             Page::Title => {

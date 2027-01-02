@@ -27,7 +27,8 @@ fn colour(c: u16) -> [u8; 4] {
     [wide(c), wide(c >> 5), wide(c >> 10), if c == 0 { 0 } else { 255 }]
 }
 
-/// `more` are animations of arenas, each with its own sheet.
+/// `more` are animations of arenas, each with its own sheet. The picture's left half has the colours that are solid
+/// in every sprite, its right half those that a see-through sprite blends.
 fn effects(sheets: &[Tim], data: &[u8], more: &[(Vec<u8>, Tim)], to: &dyn Vfs) -> Result<()> {
     // The sheet of each animation.
     const SHEET: [usize; 14] = [1, 1, 1, 1, 1, 1, 1, 3, 3, 3, 3, 4, 4, 3];
@@ -57,18 +58,19 @@ fn effects(sheets: &[Tim], data: &[u8], more: &[(Vec<u8>, Tim)], to: &dyn Vfs) -
     }
     ensure!(pages.len() <= ACROSS * ACROSS, "too many effects");
     let side = PAGE * ACROSS;
-    let mut picture = vec![0; side * side * 4];
+    let mut picture = vec![0; side * side * 8];
     for (n, &(sheet, palette)) in pages.iter().enumerate() {
         let sheet = sheets.iter().chain(more.iter().map(|m| &m.1)).nth(sheet).context("a sheet is missing")?;
         let colours = &sheet.clut.as_ref().context("a sheet without colours")?.colours;
         let colours = colours.get(palette * 16..palette * 16 + 16).context("a palette is missing")?;
         for (i, k) in indices(sheet).into_iter().enumerate().take(PAGE * PAGE) {
             let (x, y) = (n % ACROSS * PAGE + i % PAGE, n / ACROSS * PAGE + i / PAGE);
-            picture[(y * side + x) * 4..][..4].copy_from_slice(&colour(colours[usize::from(k)]));
+            let c = colours[usize::from(k)];
+            picture[((y * 2 + usize::from(c >> 15)) * side + x) * 4..][..4].copy_from_slice(&colour(c));
         }
     }
     to.write("rules/effects.bin", &out.bytes())?;
-    to.write("images/effects.png", &png(side, side, &picture)?)
+    to.write("images/effects.png", &png(side * 2, side, &picture)?)
 }
 
 /// The blows' and the moves' sounds in the order the moves name them: the sample, its volume of 0x3fff and its pitch,
@@ -113,7 +115,7 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
     let sheets = lz(&game.read("SYS/SYSTIM.DAT")?)?;
     let sheets = Table::parse(&sheets)?.iter().map(Tim::parse).collect::<Result<Vec<_>>>()?;
     // The birds and the long neck in the jungle, and the fire of the candles.
-    let more = [(6, 15, 24), (6, 16, 24), (7, 15, 23)].map(|(arena, frames, sheet)| -> Result<_> {
+    let more = [(6, 15, 24), (6, 16, 24), (7, 15, 22)].map(|(arena, frames, sheet)| -> Result<_> {
         let file = game.read(&format!("STAGE/STAGE{arena:02}.DAT"))?;
         let file = Table::parse(&file)?;
         Ok((file.get(frames)?.to_vec(), Tim::packed(file.get(sheet)?)?))
