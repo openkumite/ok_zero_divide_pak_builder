@@ -274,10 +274,12 @@ fn cycle(i: usize, by: isize, count: usize) -> usize {
     (i as isize + by).rem_euclid(count as isize) as usize
 }
 /// The on-screen face buttons, numbered as in the move list. `buttons` holds the engine's pad bits:
-/// cross, circle, square, triangle.
-fn touch_buttons() -> Vec<TouchButton> {
+/// cross, circle, square, triangle, and R3 to take another opponent in a fight of `many`.
+fn touch_buttons(many: bool) -> Vec<TouchButton> {
+    let target = many.then_some((TouchPlace::BottomLeft, "TARGET", 1 << 11));
     [(TouchPlace::Left, "1", 4), (TouchPlace::Top, "2", 8), (TouchPlace::Bottom, "3", 1), (TouchPlace::Right, "4", 2)]
         .into_iter()
+        .chain(target)
         .map(|(place, label, buttons)| TouchButton { place, label: label.into(), buttons })
         .collect()
 }
@@ -411,7 +413,7 @@ impl Divide {
         // The menus take buttons, not fingers, so the on-screen pad stays up on every page. Its face buttons
         // carry the numbers the move list and the hints use.
         sdk::touch_menu(false);
-        sdk::touch_pad(touch_buttons());
+        sdk::touch_pad(touch_buttons(false));
         Ok(Self {
             data,
             view: Default::default(),
@@ -509,6 +511,8 @@ impl Divide {
             sdk::exit(&format!("Zero Divide: {e:#}"));
         }
         self.page = page;
+        let many = page == Page::Battle && self.game.as_ref().is_some_and(|g| g.players.len() > 2);
+        sdk::touch_pad(touch_buttons(many));
         self.hover = [0; 2];
         self.clock = 0;
         self.pause_choice = 0;

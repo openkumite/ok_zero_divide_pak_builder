@@ -3,7 +3,7 @@ use super::*;
 use crate::fight::{CLOCK, GRAB, GUARD, KICK, PROUD, PUNCH, Phase, Response};
 use crate::player::{ARMOR, EDGE, FULL, Ledge, PARTS, Player, Reaction};
 use crate::rules::{Rules, Throw, pad};
-use button::{DOWN, LEFT, RIGHT, UP};
+use button::{DOWN, LEFT, RIGHT, TARGET, UP};
 use glam::Vec3;
 use sdk::Call;
 use std::{fs::File, io::BufReader};
@@ -866,6 +866,49 @@ fn blows_reach_every_opponent_and_no_partner() -> Result<()> {
     f.players[3].hp = -1;
     assert_eq!(f.tick(&Input::default()), Event::Finish(0));
     assert_eq!(f.wins, [1, 0]);
+    Ok(())
+}
+
+#[test]
+fn a_player_picks_another_opponent() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    // A second press in the same move, and a button held down, take one step.
+    let press = |f: &mut Fight| {
+        for n in 0..12 {
+            f.tick(&pads(if n < 6 { TARGET } else { 0 }, 0));
+        }
+        f.players[0].foe
+    };
+    let begin = |teams| -> Result<Fight> {
+        let mut f = Fight::among(Mode::Party, &[0, 1, 2, 3], teams)?;
+        (f.phase, f.humans, f.dummy) = (Phase::Play, 1, Default::default());
+        // The second is by far the nearest.
+        for (p, at) in f.players.iter_mut().zip([[0., 0.], [3., 0.], [-9., 4.], [-9., -4.]]) {
+            p.pos = at.into();
+        }
+        Ok(f)
+    };
+    let mut f = begin(false)?;
+    f.players[0].foe = 1;
+    assert_eq!([press(&mut f), press(&mut f), press(&mut f), press(&mut f)], [2, 3, 1, 2]);
+    // The pick stays though another one is nearer, until it is out.
+    f.players[2].pos = [-9., 4.].into();
+    for _ in 0..20 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.players[0].foe, 2);
+    f.players[2].hp = -1;
+    for _ in 0..4 {
+        f.tick(&Input::default());
+    }
+    assert!(f.players[0].foe != 2 && !f.players[0].picked);
+    // Never a partner, and a room carries the button.
+    let mut f = begin(true)?;
+    f.players[0].foe = 1;
+    assert_eq!([press(&mut f), press(&mut f)], [3, 1]);
+    assert_eq!(party::carried(TARGET | GUARD), TARGET | 1);
     Ok(())
 }
 
