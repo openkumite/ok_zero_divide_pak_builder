@@ -39,10 +39,16 @@ pub struct Spark {
     pub size: f32,
     /// Steps until it shows.
     pub wait: u8,
+    /// Steps until a flame stands still.
+    pub stop: u8,
+}
+/// What is left of the speed of something of this age that slows evenly until it stands still.
+pub fn slowing(age: u8, stop: u8) -> f32 {
+    if age < stop { 1. - 1. / f32::from(stop + 1 - age) } else { 0. }
 }
 impl Spark {
     pub fn new(kind: u8, place: Vec3, speed: Vec3) -> Self {
-        Self { kind, age: 0, place, speed, size: 1., wait: 0 }
+        Self { kind, age: 0, place, speed, size: 1., wait: 0, stop: 0 }
     }
     fn life(&self) -> u8 {
         match self.kind {
@@ -63,8 +69,7 @@ impl Spark {
         self.age += 1;
         self.place += self.speed;
         if self.kind == FLAME {
-            // A breath loses a fortieth of its first speed a step.
-            self.speed *= 1. - 1. / (41. - f32::from(self.age));
+            self.speed *= slowing(self.age, self.stop);
         }
         if self.kind == PUFF {
             self.speed *= 0.9;
@@ -168,6 +173,12 @@ impl Effects {
     }
     pub fn add(&mut self, kind: u8, place: Vec3, speed: Vec3) {
         self.later(0, kind, place, speed);
+    }
+    /// A puff of a breath.
+    pub fn flame(&mut self, place: Vec3, speed: Vec3, stop: u8) {
+        if self.sparks.len() < MOST {
+            self.sparks.push(Spark { stop, ..Spark::new(FLAME, place, speed) });
+        }
     }
     /// Takes away the flame that burned someone here.
     pub fn douse(&mut self, at: Vec3) {
