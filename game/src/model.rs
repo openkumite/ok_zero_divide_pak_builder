@@ -1,5 +1,6 @@
 //! Draw the converter's indexed GLBs. A fighter vertex has one rigid joint.
 //! Stage nodes can share a mesh, rotate independently and carry morph targets.
+use crate::gear::{self, Worn};
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use gltf::{animation::util::ReadOutputs, mesh::Mode};
@@ -88,6 +89,8 @@ enum Layer {
     Bare,
     /// A unit in the air.
     Loose,
+    /// What swings on the body, its node being the link.
+    Gear,
 }
 
 /// What lights the vertices of an arena's part besides its own colours.
@@ -96,19 +99,17 @@ enum Shade {
     None,
     /// The light from above.
     Lit,
-    /// The floor of arena 3, its green doors.
+    /// The floor of arena 3.
     Floor,
-    Door,
     /// Its clouds, brighter when it lightens.
     Cloud,
 }
-/// The light of an arena: from anywhere and from above, and the factors of the floor, the doors and the clouds.
+/// The light of an arena: from anywhere and from above, and the factors of the floor and the clouds.
 #[derive(Clone, Copy, Default)]
 pub struct Mood {
     pub all: Vec3,
     pub above: Vec3,
     pub floor: Vec3,
-    pub door: Vec3,
     pub cloud: f32,
 }
 /// The blade's light stays behind it for some steps, each time weaker.
@@ -131,6 +132,8 @@ struct Part {
     seen: bool,
     /// Seen through.
     clear: bool,
+    /// In the shadow.
+    cast: bool,
     mesh: u32,
     node: usize,
     points: Vec<Vertex>,
@@ -292,11 +295,30 @@ const BOLTS: [[u8; 3]; 15] = [
     [198, 198, 198],
     [255, 255, 255],
 ];
+/// How far each step dims the green of the third arena's doors.
+const DIM: [f32; 8] = [0.41, 0.09, 0., 0.09, 0.45, 0.7, 0.95, 1.];
+/// The pyramids of a door, whose three rows follow each other.
+fn door_at(picture: &image::RgbaImage, step: usize) -> image::RgbaImage {
+    let mut im = picture.clone();
+    for (_, y, p) in im.enumerate_pixels_mut().filter(|(x, y, _)| (136..248).contains(x) && (8..128).contains(y)) {
+        let row = y as usize / 8 % 3;
+        // The last row's own colours are darker than what is seen.
+        let more = if row == 0 { Vec3::new(1.15, 1.15, 1.27) } else { Vec3::ONE };
+        let light = more * Vec3::ONE.lerp(Vec3::new(0.45, 0.56, 0.32), DIM[(step + (row + 2) % 3) % 8]);
+        for k in 0..3 {
+            p[k] = (f32::from(p[k]) * light[k]) as u8;
+        }
+    }
+    im
+}
 fn running(file: &str, name: &str, material: u32, picture: &image::RgbaImage) -> Option<Running> {
     let (order, color, pace) = if file.ends_with("arena_04.glb") && name.ends_with("clut79c0") {
-        (&WIRES, [176, 84, 24], 6)
+        (&WIRES[..], [176, 84, 24], 6)
     } else if file.ends_with("arena_08.glb") && name.ends_with("clut7a03") {
-        (&BOLTS, [206, 226, 255], 2)
+        (&BOLTS[..], [206, 226, 255], 2)
+    } else if file.ends_with("arena_03.glb") && name.ends_with("clut7a41") {
+        // Of its steps only the number counts: `door_at` has the colours.
+        (&[[0; 3]; 8][..], [0; 3], 6)
     } else if file.ends_with("arena_01.glb") && name.ends_with("clut7980") {
         return Some(Running {
             material,
@@ -380,6 +402,9 @@ pub struct Model {
     skies: Vec<[[u8; 3]; 256]>,
     sky_now: (usize, usize, i32),
     ghost: Option<Ghost>,
+    worn: Worn,
+    /// The fight's time, by which the gear swings.
+    pub tick: u32,
     /// The color of a fighter's shadow.
     pub cast: [f32; 4],
     /// How far the shadow of a point falls, for each meter of its height.
@@ -424,6 +449,7 @@ fn grid(points: &mut Vec<Vertex>, indices: &mut Vec<u32>) -> Result<()> {
 }
 
 /// Triangles of one picture on one node.
+#[derive(Clone)]
 pub struct Piece {
     pub node: usize,
     pub picture: Option<usize>,
@@ -552,6 +578,8 @@ impl Model {
             skies: vec![],
             sky_now: (0, 0, 0),
             ghost: None,
+            worn: Worn::new(gear::of(file)),
+            tick: 0,
             cast: [0., 0., 0., 1.],
             lean: Vec2::ZERO,
             dark: None,
@@ -566,10 +594,20 @@ impl Model {
         ensure!(scene::material(base, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
         model.materials.push(base);
         model.add(&glb, slot, Layer::Whole)?;
+        if !gear::of(file).is_empty() {
+            let spare = file.replace(".glb", "_parts.glb");
+            model.add(&open(&crate::read(&spare)?)?, slot, Layer::Gear)?;
+        }
         // Frame a costume once from its neutral stance so the camera stays steady during a move.
         model.pose(Mat4::IDENTITY, skinned.then_some(0), 0.)?;
         if skinned {
-            let top = model.parts.iter().flat_map(|p| &p.posed).map(|v| v.pos[1]).fold(0., f32::max);
+            let top = model
+                .parts
+                .iter()
+                .filter(|p| p.layer == Layer::Whole)
+                .flat_map(|p| &p.posed)
+                .map(|v| v.pos[1])
+                .fold(0., f32::max);
             model.standing_height = top.max(2.2);
         }
         Ok(model)
@@ -659,20 +697,32 @@ impl Model {
                 }
             }
         }
-        for Piece { node, picture, clear, unlit, single, name, mut points, indices, joints, morphs } in
-            pieces(glb, actor)?
-        {
-            // What a fighter has without light and seen through is light itself.
+        let mut all = pieces(glb, actor)?;
+        let gear = gear::of(&model.file);
+        let links: Vec<_> = gear.iter().flat_map(|g| g.links.iter().map(|l| (l.0, g.cast))).collect();
+        if layer == Layer::Gear {
+            let of = |(link, &(object, _)): (usize, &(usize, bool))| {
+                let same = all.iter().filter(move |p| p.node == object);
+                same.map(move |p| Piece { node: link, ..p.clone() }).collect::<Vec<_>>()
+            };
+            all = links.iter().enumerate().flat_map(of).collect();
+        }
+        for Piece { node, picture, clear, unlit, single, name, mut points, indices, joints, morphs } in all {
+            let cast = layer != Layer::Gear || links[node].1;
+            // What a fighter has without light and seen through: a blade is light itself, feathers and flames are not.
             let glow = actor && clear && unlit;
-            if glow {
+            let blade = glow && model.file.contains("cygnus");
+            if blade {
                 points.iter_mut().for_each(|v| v.material = [1., 1., 1., 0.5]);
+            } else if glow {
+                points.iter_mut().for_each(|v| (v.color[3], v.material) = (0.5, [1.; 4]));
             }
             let clear = clear && !actor;
             let sky = !actor && name == "sky";
             let shade = match &name[..] {
                 _ if actor => Shade::None,
                 "page14_4bpp_clut7980" if model.file.ends_with("arena_03.glb") => Shade::Floor,
-                "page25_4bpp_clut7a41" if model.file.ends_with("arena_03.glb") => Shade::Door,
+                "page25_4bpp_clut7a41" if model.file.ends_with("arena_03.glb") => Shade::None,
                 "page15_4bpp_clut79c3" | "page15_4bpp_clut79c4" if unlit => Shade::Cloud,
                 _ if !unlit => Shade::Lit,
                 _ => Shade::None,
@@ -691,7 +741,8 @@ impl Model {
                 ensure!(model.parts.len() < 120, "Too many primitives");
                 let id = base + model.parts.len() as u32;
                 let surface = match (actor, glass) {
-                    (true, _) if glow => Surface::Additive,
+                    (true, _) if blade => Surface::Additive,
+                    (true, _) if glow => Surface::Translucent,
                     (true, _) => Surface::Actor,
                     (_, true) => Surface::Translucent,
                     _ => Surface::Scenery,
@@ -703,14 +754,14 @@ impl Model {
                 if let Some(r) = pictures.into_iter().find(|r| r.material == material) {
                     r.meshes.push((id, surface, points.clone(), indices.clone()));
                 }
-                if glow && layer == Layer::Whole && model.file.contains("cygnus") && model.bones.skin.len() > 1 {
+                if blade && layer == Layer::Whole && model.bones.skin.len() > 1 {
                     let meshes: Vec<_> = (0..FADE.len() as u32).map(|n| base + 120 + n).collect();
                     for &id in &meshes {
                         ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
                     }
                     model.ghost = Some(Ghost { part: model.parts.len(), meshes, past: vec![], step: 0 });
                 }
-                if actor && !glow {
+                if actor && !glow && cast {
                     let (_, all, shape) = model.dark.get_or_insert((base + 126, vec![], vec![]));
                     all.extend(indices.iter().map(|i| i + shape.len() as u32));
                     shape.extend(points.iter().map(|v| Vertex { color: [0., 0., 0., 1.], material: [0.; 4], ..*v }));
@@ -720,8 +771,9 @@ impl Model {
                     shade,
                     sky,
                     single,
-                    seen: layer == Layer::Whole,
+                    seen: matches!(layer, Layer::Whole | Layer::Gear),
                     clear: *glass || glow,
+                    cast: !*glass && !glow && cast,
                     mesh: id,
                     node,
                     posed: points.clone(),
@@ -807,8 +859,12 @@ impl Model {
     }
     /// Keeps the backdrop as far as it is from where the fight is usually seen, and leaves out what shows its back.
     pub fn follow(&mut self, eye: Vec3) -> Result<()> {
-        // The fifth arena's hangs lower than its model says.
-        let lower = if self.file.ends_with("arena_05.glb") { 14.5 } else { 1.5 };
+        // Two arenas' hang lower than their models say.
+        let lower = match self.file.rsplit('/').next() {
+            Some("arena_05.glb") => 14.5,
+            Some("arena_06.glb") => 13.5,
+            _ => 1.5,
+        };
         for p in self.parts.iter_mut().filter(|p| p.sky || p.single) {
             let mut points = p.posed.clone();
             if p.sky {
@@ -914,8 +970,9 @@ impl Model {
             if std::mem::replace(&mut r.lit, lit) == lit {
                 continue;
             }
-            let mut im = r.picture.clone();
-            for p in im.pixels_mut().filter(|p| p[3] != 0) {
+            let door = r.order.len() == DIM.len();
+            let mut im = if door { door_at(&r.picture, lit) } else { r.picture.clone() };
+            for p in im.pixels_mut().filter(|_| !door).filter(|p| p[3] != 0) {
                 *p = image::Rgba(if p.0[..3] == r.order[lit] {
                     [r.color[0], r.color[1], r.color[2], 255]
                 } else {
@@ -959,9 +1016,10 @@ impl Model {
             let (sum, n) = of.fold((Vec3::ZERO, 0f32), |(s, n), ((_, m), to)| (s + to.transform_point3(*m), n + 1.));
             (unit, place * Mat4::from_translation(-sum / n.max(1.)))
         });
+        let links = self.worn.hang(&skin, self.tick);
         for p in &mut self.parts {
             p.seen = match p.layer {
-                Layer::Whole => true,
+                Layer::Whole | Layer::Gear => true,
                 Layer::Bare => look.broken != 0,
                 Layer::Loose => look.loose.is_some(),
             };
@@ -970,7 +1028,10 @@ impl Model {
             }
             for (i, (v, out)) in p.points.iter().zip(&mut p.posed).enumerate() {
                 let mut pos = Vec3::from(v.pos);
-                let transform = if skin.is_empty() {
+                let transform = if p.layer == Layer::Gear {
+                    pos *= look.size;
+                    links[p.node]
+                } else if skin.is_empty() {
                     world[p.node]
                 } else {
                     let joint = p.joints[i];
@@ -1009,7 +1070,6 @@ impl Model {
                         Shade::None => continue,
                         Shade::Lit => mood.all + mood.above * normal.normalize_or_zero().dot(LIGHT).max(0.),
                         Shade::Floor => mood.floor,
-                        Shade::Door => mood.door,
                         Shade::Cloud => Vec3::splat(mood.cloud),
                     };
                     for k in 0..3 {
@@ -1022,7 +1082,7 @@ impl Model {
         if let Some((id, _, shape)) = &mut self.dark {
             // One who fell from the arena has none.
             let over = placement.w_axis.y > -0.1;
-            let all = self.parts.iter().filter(|p| !p.clear).flat_map(|p| p.posed.iter().map(|v| (p.seen && over, v)));
+            let all = self.parts.iter().filter(|p| p.cast).flat_map(|p| p.posed.iter().map(|v| (p.seen && over, v)));
             for (flat, (seen, v)) in shape.iter_mut().zip(all) {
                 let [x, y, z] = v.pos;
                 flat.pos = if seen { [x + self.lean.x * y, 0.012, z + self.lean.y * y] } else { [0.; 3] };

@@ -226,6 +226,8 @@ fn nearer(ticks: u16) -> f32 {
 
 #[derive(Default)]
 pub struct View {
+    /// How much wider than usual the lens is.
+    wide: f32,
     slots: [Option<Model>; 1 + MOST],
     /// Where the camera looks and from how far, while it follows more than two.
     seen: Option<(Vec2, f32)>,
@@ -313,9 +315,6 @@ impl View {
         if arena == 2 {
             m.paint(0, [0, 2, 3][flash], 1.)?;
         }
-        // The door's green goes down and up again in eight pictures.
-        let low = [0., 0., 0.33, 0.92, 1., 1., 0.64, 0.12][(clock / 6 % 8) as usize];
-        let door = Vec3::ONE.lerp(Vec3::new(0.52, 0.655, 0.31), low);
         let cloud = [1., 1.9, 1.9][flash];
         let bright = [1., 1., FLASH][flash];
         m.mood = match arena {
@@ -329,16 +328,16 @@ impl View {
             all: Vec3::from(all) * bright,
             above: Vec3::from(above) * bright,
             floor: Vec3::new(1.58, 1.6, 1.46) * if flash == 2 { 1.14 } else { 1. },
-            door,
             cloud,
         });
+        // (before the pose, as it makes meshes anew)
+        m.run(clock)?;
         m.bones.fly(flight(clock as f32 / 60.));
         // (one that does not move still has its light)
         let clip = m.bones.clips.first().map(|c| (clock as f32 / 60.) % c.seconds.max(0.01));
         if clip.is_some() || m.mood.is_some() {
             m.pose(Mat4::IDENTITY, clip.map(|_| 0), clip.unwrap_or(0.))?;
         }
-        m.run(clock)?;
         self.flash = flash == 2;
         Ok(())
     }
@@ -398,6 +397,7 @@ impl View {
         for (i, p) in shot.players.iter().enumerate() {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
             m.lean = Vec2::new(0., LEAN[arena]);
+            m.tick = shot.ticks;
             m.cast = if arena == fight::GRID { [0., 0.753, 0.125, 1.] } else { [0., 0., 0., 1.] };
             m.arm(&data.bare(picks[i]).file, i as u32 + 1, &f.rules[i].joints)?;
             let mut look = Look::WHOLE;
@@ -454,7 +454,7 @@ impl View {
             self.among(f, &shot, &at, height, lift.max(0.), aspect)?
         } else {
             let duel = self.between(f, &shot, &at, height, lift, aspect)?;
-            Scene { fov: LENS, ..duel }
+            Scene { fov: LENS + self.wide, ..duel }
         };
         self.sprites(&mut scene, &shot, arena)?;
         scene::show(Some(scene.clone()));
@@ -613,6 +613,7 @@ impl View {
         aspect: f32,
     ) -> Result<Scene> {
         let axis = shot.axis;
+        self.wide = 0.;
         let phase = if f.progress().is_some() { Phase::Play } else { f.phase };
         let fallen = shot.players.iter().position(|p| p.out);
         if let (Some(i), Phase::Result(n)) = (fallen, phase)
@@ -650,7 +651,7 @@ impl View {
             rise *= 1. - end;
         }
         // The disc's distance, farther away on a screen narrower than its own; it comes closer slowly.
-        let need = ((0.5 + gap * 1.03) * (4. / 3. / aspect).max(1.)).max(3.5) + rise * 0.9 + edge * 1.8;
+        let need = ((0.58 + gap * 1.03) * (4. / 3. / aspect).max(1.)).max(3.58) + rise * 0.9 + edge * 1.8;
         let near = match self.seen {
             Some((_, near)) if matches!(phase, Phase::Play) => {
                 near + (need - near) * if need > near { 0.15 } else { 0.012 }
@@ -663,7 +664,11 @@ impl View {
         let fade = (t / 45.).min(1.);
         let (turn, zoom) = match f.camera {
             Camera::Normal => (0., 1.),
-            Camera::Player => (1.18 * fade, 1. + 0.09 * fade),
+            Camera::Player => {
+                // From closer, through a wider lens.
+                self.wide = 0.235 * fade * (1. - end);
+                (1.13 * fade, 1. - 0.2 * fade * (1. - end))
+            }
             Camera::Rolling => ((t * 0.010).sin() * 0.74, 1. + 0.19 * (t * 0.005).sin().abs()),
             Camera::Switch => (if f.round.is_multiple_of(2) { 0.41 * fade } else { -0.41 * fade }, 1.),
         };
@@ -683,9 +688,10 @@ impl View {
         let angle = side + f.progress().map_or(turn + close * end, |t| 0.53 - 0.83 * t);
         let orbit = Vec2::from_angle(angle).rotate(axis.perp());
         let center = (near * 0.205).max(1.17) + rise * 0.54 - edge * 0.8;
-        let eye = xyz(mid + orbit * distance, center + edge * 0.6);
-        // It looks up a little.
-        let center = center + near * 0.075;
+        let eye = xyz(mid + orbit * distance, center - 0.12 + edge * 0.6);
+        // It looks up a little, and through the wider lens more, and towards the one in front.
+        let center = center - 0.025 + near * 0.075 + self.wide * 0.33;
+        let mid = mid.lerp(at[0], self.wide * 0.5);
         if let (Some((n, _)), Some(boss)) = (f.opening(), f.boss) {
             let way = ARRIVALS[boss];
             let [turn, away, high] = arrival(way, f32::from(n) / 60.);
@@ -795,6 +801,7 @@ impl View {
                     * Mat4::from_translation(anchor - Vec3::Y * 110.)
                     * Mat4::from_rotation_y(angle)
                     * Mat4::from_scale(Vec3::splat(215. / m.standing_height));
+                m.tick = tick;
                 m.pose(mat, Some(0), (tick as f32 / 60.) % m.bones.clips[0].seconds.max(0.01))?;
                 m
             };
@@ -1068,6 +1075,7 @@ impl View {
             ensure!(model.bones.clips.len() == def.clips, "Wrong motion count");
             let c = model.bones.clips.get(clip).context("Missing clip")?;
             slot = c.slot;
+            model.tick = clock;
             model.pose(Mat4::IDENTITY, Some(clip), (clock as f32 / 60.) % c.seconds.max(0.01))?;
             &[Vec2::ZERO]
         } else {
