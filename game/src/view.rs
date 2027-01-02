@@ -98,7 +98,6 @@ pub fn lightning(ticks: u32) -> Option<(usize, usize)> {
 /// Ticks of a pause before the camera goes around.
 const AROUND: u32 = 126;
 /// The tick of a result when the picture leaves the one who fell.
-const CUT: u16 = 229;
 /// How far the camera and what it looks at are from their places when a round opens, by turns:
 /// to the right, up and back.
 const OPENINGS: [[Vec3; 2]; 4] = [
@@ -484,14 +483,17 @@ impl View {
     ) -> Result<Scene> {
         let axis = shot.axis;
         let phase = if f.progress().is_some() { Phase::Play } else { f.phase };
-        let fallen = shot.players.iter().position(|p| p.out && p.height < -2. / UNIT);
+        let fallen = shot.players.iter().position(|p| p.out);
         if let (Some(i), Phase::Result(n)) = (fallen, phase)
-            && n < CUT
+            && n < fight::CUT
         {
-            // Straight down after the one who fell.
+            // From outside the ring, after the one who falls.
             let p = &shot.players[i];
-            let eye = xyz(at[i] * 0.97, 2.2);
-            return self.show(eye, xyz(at[i], p.placed(shot.mix).1), at, shot.ticks);
+            return self.show(fight::seen(at[i], p.push), xyz(at[i], p.placed(shot.mix).1), at, shot.ticks);
+        }
+        if let (Some(_), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
+            let eye = at[w] + crate::player::facing(shot.players[w].heading) * 2.3;
+            return self.show(xyz(eye, 1.35), xyz(at[w], 0.98), at, shot.ticks);
         }
         let mut mid = (at[0] + at[1]) * 0.5;
         let mut gap = at[0].distance(at[1]);

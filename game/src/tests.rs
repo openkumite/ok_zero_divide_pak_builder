@@ -1135,3 +1135,64 @@ fn one_hit_on_the_ground_still_gets_up() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn points_are_those_of_the_disc() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let score = |presses: &[usize], button: u16, down: u16| -> Result<(u32, u8)> {
+        let mut f = fight(Mode::Versus, [0, 7], 2.2)?;
+        let mut told = 0;
+        for t in 0..160 {
+            let pressed = presses.iter().any(|&p| (p..p + 4).contains(&t));
+            f.tick(&pads(if pressed { button } else { 0 } | down, 0));
+            told = told.max(f.players[0].praise.0);
+        }
+        Ok((f.score[0], told))
+    };
+    assert_eq!(score(&[6], PUNCH, 0)?, (1100, 0));
+    assert_eq!(score(&[6], KICK, 0)?, (2220, 0));
+    assert_eq!(score(&[6], KICK, kumite_sdk::button::DOWN)?, (1280, 0));
+    // The winner gets what it has left, once.
+    let mut f = fight(Mode::Versus, [0, 1], 2.)?;
+    f.players[0].hp = 88;
+    f.players[1].hp = -1;
+    for _ in 0..f.end() + 40 {
+        f.tick(&Input::default());
+    }
+    assert_eq!(f.score[..2], [8800, 0]);
+    Ok(())
+}
+
+#[test]
+fn one_thrown_out_falls_to_the_ground_of_the_arena() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    for (arena, depth, hp) in [(3, -6000., FULL), (7, -3960., FULL), (7, -3960., -1)] {
+        let mut f = fight(Mode::Versus, [0, 1], 2.)?;
+        f.enter(arena);
+        f.players[0].pos.x = EDGE + 0.1;
+        (f.players[0].height, f.players[0].hp) = (600., hp);
+        let mut fell = 0;
+        while f.players[0].height > depth {
+            f.tick(&Input::default());
+            fell += 1;
+            assert!(fell < 130);
+        }
+        // Who still had life lies there whole; who was knocked out dissolves.
+        assert_eq!((f.ring_out, f.gone(0, 100).is_some()), (hp >= 0, hp < 0));
+        assert!(fell > 70);
+        // The picture stays for a while after the landing, and the round ends at its own time after that.
+        let mut wait = 0;
+        while !matches!(f.phase, Phase::Result(n) if n >= fight::CUT) {
+            f.tick(&Input::default());
+            wait += 1;
+            assert!(wait < 130);
+        }
+        assert!(wait > 122, "{wait}");
+        assert_eq!(f.end(), if hp < 0 { fight::OVER } else { fight::CUT + 226 });
+    }
+    Ok(())
+}

@@ -49,8 +49,6 @@ const DATA: [[&str; 4]; COUNT] = [
 ];
 /// The arena each fighter is at home in, from the disc's list.
 const HOMES: [usize; COUNT] = [2, 0, 7, 3, 6, 4, 5, 1, 8, 9, 0];
-/// The one with water on its floor.
-const WATER: usize = 4;
 /// The rooms of each level of the tower, from the lowest.
 const LEVELS: [usize; 4] = [3, 4, 1, 1];
 const ROOMS: usize = 9;
@@ -420,7 +418,7 @@ impl Divide {
         game.limit = self.options.seconds * 60;
         game.time = game.limit;
         game.breaks = self.options.breaks;
-        game.wet = self.arena == WATER;
+        game.enter(self.arena);
         game.camera = self.options.camera;
         game.set_handicap(self.options.health);
         if mode == Mode::Arcade {
@@ -501,7 +499,7 @@ impl Divide {
         };
         (game.humans, game.skill, game.seed) = (s.humans, s.skill, s.seed);
         (game.goal, game.breaks, game.camera) = (s.goal, s.breaks, self.options.camera);
-        game.wet = s.arena == WATER;
+        game.enter(s.arena);
         (game.limit, game.time) = (s.seconds * 60, s.seconds * 60);
         self.game = Some(game);
         self.go(Page::Battle);
@@ -632,13 +630,12 @@ impl Divide {
             Event::Finish(who) => {
                 let took = g.clock - self.round_start;
                 self.saved.played += took / 60;
-                let human = who == 0 || g.mode == Mode::Versus;
-                if human && !matches!(g.mode, Mode::Demo | Mode::Party) {
+                if who == 0 && !matches!(g.mode, Mode::Demo | Mode::Party) {
                     if took < self.saved.time {
                         self.saved.time = took;
                         g.record = Some(took);
                     }
-                    self.saved.score = self.saved.score.max(g.score[who]);
+                    self.saved.score = self.saved.score.max(g.score[who] + g.bonus(who));
                     self.saved.save();
                 }
                 if g.mode == Mode::Arcade {

@@ -543,8 +543,9 @@ impl Canvas {
                 let word = if f.timeout() {
                     within(fight::TIMEOUT).then_some((pic::RED, 64., 0.))
                 } else {
-                    let (page, row) = if f.ring_out { (pic::RED, 0.) } else { (pic::KO, 192.) };
-                    (n < 118).then(|| (page, row, 374. * 0.75f32.powi(i32::from(n / 2))))
+                    let slide = 374. * 0.75f32.powi(i32::from(n / 2));
+                    let (word, end) = if f.ring_out { ((pic::RED, 0., 0.), 60) } else { ((pic::KO, 192., slide), 118) };
+                    (n < end).then_some(word)
                 };
                 let draw = f.winner().is_none() && within(fight::DRAW);
                 if let Some((page, row, slide)) = word.or(draw.then_some((pic::DRAW, 0., 0.))) {
@@ -555,7 +556,7 @@ impl Canvas {
                         self.big(pic::WIDE_GOLD, 216., 178., &seconds(time), FULL_TINT);
                     }
                 }
-                if (fight::WINNER..fight::OVER).contains(&n) && f.winner().is_some() {
+                if (if f.ring_out { fight::CUT } else { fight::WINNER }..f.end()).contains(&n) && f.winner().is_some() {
                     self.piece(pic::WINNER, [0., 128., 256., 64.], [128., 160., 256., 64.], FULL_TINT);
                 }
                 if g.asks() {
@@ -656,6 +657,10 @@ impl Canvas {
                 let x = at(63., 64.);
                 self.small(pic::PLAIN, x, 35., &text[..zeros], 8., [255, 255, 255, 80]);
                 self.small(pic::PLAIN, x + 8. * zeros as f32, 35., &text[zeros..], 8., FULL_TINT);
+                let (blows, left) = p.praise;
+                if left > 0 && (left - 1) / 4 % 2 == 0 {
+                    self.small(pic::GOLD, x + 2., 47., &format!("COMBO  {blows:02}"), 7., FULL_TINT);
+                }
                 // That of a round the time ended shows after the word.
                 let late = f.timeout() && matches!(f.phase, Phase::Result(n) if n < fight::TIMEOUT[1] + 4);
                 let won = late && f.winner().is_none_or(|w| w == i);
