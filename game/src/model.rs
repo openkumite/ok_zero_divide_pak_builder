@@ -807,10 +807,12 @@ impl Model {
     }
     /// Keeps the backdrop as far as it is from where the fight is usually seen, and leaves out what shows its back.
     pub fn follow(&mut self, eye: Vec3) -> Result<()> {
+        // The fifth arena's hangs lower than its model says.
+        let lower = if self.file.ends_with("arena_05.glb") { 14.5 } else { 1.5 };
         for p in self.parts.iter_mut().filter(|p| p.sky || p.single) {
             let mut points = p.posed.clone();
             if p.sky {
-                points.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) + eye - Vec3::Y * 1.5).into());
+                points.iter_mut().for_each(|v| v.pos = (Vec3::from(v.pos) + eye - Vec3::Y * lower).into());
             }
             for t in points.as_chunks_mut::<3>().0.iter_mut().filter(|_| p.single) {
                 let [a, b, c] = t.each_ref().map(|v| Vec3::from(v.pos));

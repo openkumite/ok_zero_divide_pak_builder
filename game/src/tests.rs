@@ -489,7 +489,7 @@ fn round_settings_survive_restarts_and_untimed_play() -> Result<()> {
     f.time = 0;
     f.goal = 3;
     f.breaks = true;
-    f.camera = settings::Camera::Wide;
+    f.camera = settings::Camera::Player;
     for _ in 0..3700 {
         f.tick(&Input::default());
     }
@@ -500,7 +500,7 @@ fn round_settings_survive_restarts_and_untimed_play() -> Result<()> {
         assert_eq!(f.finished(), round == 3);
         next_round(&mut f);
         assert_eq!(f.wins, [round, 0]);
-        assert!(f.breaks && f.camera == settings::Camera::Wide);
+        assert!(f.breaks && f.camera == settings::Camera::Player);
         assert_eq!(f.time, 0);
     }
     Ok(())
@@ -512,10 +512,8 @@ fn versus_handicap_is_per_player_and_applies_on_every_round() -> Result<()> {
         return Ok(());
     }
     let mut settings = settings::Settings::default();
-    settings.change(4, -1);
-    for _ in 0..3 {
-        settings.change(4, 1);
-    }
+    settings.handicap(0, 1);
+    settings.handicap(1, -1);
     assert_eq!(settings.health, [75, 25]);
     for mode in [Mode::Arcade, Mode::Practice, Mode::Solo, Mode::Versus] {
         let mut game = fight(mode, [0, 0], 3.)?;
@@ -1094,7 +1092,7 @@ fn the_creature_goes_around_the_ring_and_the_flags_stay_on_their_poles() {
     for n in 0..600 {
         let cloth = cloth(pole, n as f32 / 60.);
         assert!((cloth[0].0 + cloth[1].0).distance(pole * 2.) < 0.001);
-        assert!(cloth.iter().all(|(at, ..)| at.distance(pole) < 7.1));
+        assert!(cloth.iter().all(|(at, ..)| at.distance(pole) < 8.3));
     }
 }
 #[test]
@@ -1347,5 +1345,32 @@ fn a_challenger_takes_the_tower() -> Result<()> {
     g.start(Mode::Arcade);
     win(&mut g, 1);
     assert_eq!((g.page, g.beaten.count_ones(), g.tally), (Page::Briefing, 1, [2, 0, 0]));
+    Ok(())
+}
+
+#[test]
+fn a_lost_tower_ends_with_game_over() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut g = Divide::open()?;
+    g.choose(0);
+    g.tower();
+    g.start(Mode::Arcade);
+    let fight = g.game.as_mut().unwrap();
+    (fight.wins, fight.phase) = (vec![0, fight.goal], Phase::Result(0));
+    for _ in 0..1500 {
+        g.battle(&Input::default());
+    }
+    assert!(g.asks());
+    g.battle(&key(Key::Down));
+    g.battle(&key(Key::Start));
+    for _ in 0..GONE[1] {
+        assert!(g.page == Page::Battle && !g.asks());
+        g.battle(&Input::default());
+    }
+    g.draw([960., 720.])?;
+    g.battle(&Input::default());
+    assert_eq!(g.page, Page::Title);
     Ok(())
 }

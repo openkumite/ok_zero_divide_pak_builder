@@ -36,6 +36,8 @@ const OVER: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "RESET"];
 const CONTEST: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "GIVE UP"];
 /// How long a new challenger is announced.
 const COMES: u32 = 80;
+/// When GAMEOVER comes after the last RESET, and when it goes.
+const GONE: [u32; 2] = [40, 242];
 const STANDARD: usize = 8;
 const SELECT_TICKS: u32 = 99 * 60;
 /// From the last choice to what comes next: the row leaves, then the data show.
@@ -229,6 +231,8 @@ struct Divide {
     contest: bool,
     /// How long a challenger has been choosing, and whom.
     join: Option<u32>,
+    /// How long the tower has been given up.
+    gone: Option<u32>,
     rival: Pick,
     shelf: reel::Shelf,
     /// The round that is fought, and the last one that ended.
@@ -321,6 +325,7 @@ impl Divide {
             (picture::KO, "systim_05_pal02"),
             (picture::RED, "systim_06_pal00"),
             (picture::WINNER, "systim_06_pal01"),
+            (picture::OVER, "systim_06_pal02"),
             (picture::STONE, "select_05_pal02"),
             (picture::CAPTIONS, "select_08"),
             (picture::HEADER, "systim_00_pal14"),
@@ -424,6 +429,7 @@ impl Divide {
             beats: 0,
             contest: false,
             join: None,
+            gone: None,
             rival: DEFAULTS[0],
             shelf: reel::Shelf::load(),
             reel: None,
@@ -495,7 +501,8 @@ impl Divide {
         self.pause_choice = 0;
         self.chosen = 0;
         self.entered = 0;
-        (self.show, self.reel, self.saving, self.join) = (None, None, None, None);
+        (self.show, self.reel, self.saving) = (None, None, None);
+        (self.join, self.gone) = (None, None);
         self.contest &= page != Page::Title;
         if !matches!(page, Page::Battle | Page::Briefing) {
             self.game = None;
@@ -559,9 +566,13 @@ impl Divide {
     }
     /// Another player may come in.
     fn welcome(&self) -> bool {
-        self.game
-            .as_ref()
-            .is_some_and(|g| g.mode == Mode::Arcade && !g.paused && !matches!(g.phase, Phase::Ready(_)) && !self.asks())
+        self.game.as_ref().is_some_and(|g| {
+            g.mode == Mode::Arcade
+                && !g.paused
+                && !matches!(g.phase, Phase::Ready(_))
+                && !self.asks()
+                && self.gone.is_none()
+        })
     }
     fn blink(&self) -> bool {
         self.game.as_ref().is_some_and(|g| g.ticks / 32 % 2 == 0)
@@ -605,6 +616,7 @@ impl Divide {
         over && g.replay.is_none()
             && self.show.is_none()
             && self.saving.is_none()
+            && self.gone.is_none()
             && !matches!(g.mode, Mode::Demo | Mode::Party)
             && (g.mode != Mode::Arcade || g.lost())
     }
@@ -733,6 +745,7 @@ impl Divide {
                         };
                         self.go(page);
                     }
+                    _ if g.lost() && !g.paused => self.gone = Some(0),
                     _ => self.go(Page::Title),
                 }
             }
@@ -794,6 +807,15 @@ impl Divide {
         }
         if let Some(n) = self.join {
             return self.joining(n, input);
+        }
+        if let Some(n) = self.gone {
+            self.gone = Some(n + 1);
+            if n >= GONE[1] || (n > GONE[0] && !input.keys.is_empty()) {
+                self.go(Page::Title);
+            } else if let Some(g) = &mut self.game {
+                g.tick(&Input::default());
+            }
+            return;
         }
         if self.welcome() && input.keys.contains(&(1 - self.seat as u8, Key::Start)) {
             play(CONFIRM);
@@ -1199,7 +1221,17 @@ impl Divide {
                     self.saved.save();
                     self.go(Page::Title);
                 }
-            } else if let Some(&(_, key)) = input.keys.first() {
+            } else if let Some(&(side, key)) = input.keys.first() {
+                if self.page == Page::Options && self.option == settings::HANDICAP {
+                    // (confirm sets the other's, for who is alone)
+                    match key {
+                        Key::Left | Key::Right => {
+                            self.options.handicap(usize::from(side % 2), if key == Key::Left { -1 } else { 1 })
+                        }
+                        Key::Start | Key::Button(2) => self.options.handicap(usize::from(1 - side % 2), 1),
+                        _ => {}
+                    }
+                }
                 self.menu(key);
             } else if self.page == Page::Select(0) && self.cursor == 0 && self.chosen == 0 && self.clock >= SELECT_TICKS
             {

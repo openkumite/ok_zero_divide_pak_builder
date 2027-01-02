@@ -285,7 +285,7 @@ pub fn cloth(top: Vec3, seconds: f32) -> Vec<(Vec3, f32, [f32; 2])> {
     let mut all = vec![];
     for i in 0..=PIECES {
         let along = i as f32 / PIECES as f32;
-        let yaw = (seconds * 5. - i as f32 * 0.45).sin() * (0.8 + 1.5 * along);
+        let yaw = (seconds * 5. - i as f32 * 0.45).sin() * (0.6 + 1.3 * along);
         let pitch = -0.22 + (seconds * 3.4 - i as f32 * 0.5).sin() * (0.25 + 0.55 * along);
         let way = Vec3::new(yaw.cos() * pitch.cos(), pitch.sin(), yaw.sin() * pitch.cos());
         let up = way.cross(Vec3::Y).cross(way).normalize_or(Vec3::Y);
@@ -293,7 +293,7 @@ pub fn cloth(top: Vec3, seconds: f32) -> Vec<(Vec3, f32, [f32; 2])> {
         let half = if i == 0 { 0.15 } else { 0.85 };
         let color = 1.25 + 0.55 * yaw.cos();
         all.extend([(at + up * half, color, [1., along]), (at - up * half, color, [0., along])]);
-        at += way * 0.62;
+        at += way * 0.74;
     }
     all
 }
@@ -588,13 +588,12 @@ impl View {
             (along.clone().fold(f32::MAX, f32::min), along.fold(f32::MIN, f32::max))
         };
         let ((left, right), (far, near)) = (range(axis), range(deep));
-        let zoom = if f.camera == Camera::Wide { 1.25 } else { 1. };
         let middle = axis * (left + right) * 0.5 + deep * (far + near) * 0.5;
         let need = ((right - left + 2.9) / (aspect * 0.62)).max(height * 2.3 + rise * 1.5) + (near - far) * 0.62;
         // Those who fall out of the match let the camera go to the others, but not at once.
         let (mid, distance) = match self.seen.filter(|_| !matches!(f.phase, Phase::Ready(_))) {
-            Some((mid, distance)) => (mid.lerp(middle, 0.08), distance + (need * zoom - distance) * 0.08),
-            None => (middle, need * zoom),
+            Some((mid, distance)) => (mid.lerp(middle, 0.08), distance + (need - distance) * 0.08),
+            None => (middle, need),
         };
         self.seen = Some((mid, distance));
         let angle = f.progress().map_or(0., |t| 0.4 - 0.6 * t);
@@ -664,7 +663,6 @@ impl View {
         let fade = (t / 45.).min(1.);
         let (turn, zoom) = match f.camera {
             Camera::Normal => (0., 1.),
-            Camera::Wide => (0., 1.25),
             Camera::Player => (1.18 * fade, 1. + 0.09 * fade),
             Camera::Rolling => ((t * 0.010).sin() * 0.74, 1. + 0.19 * (t * 0.005).sin().abs()),
             Camera::Switch => (if f.round.is_multiple_of(2) { 0.41 * fade } else { -0.41 * fade }, 1.),
