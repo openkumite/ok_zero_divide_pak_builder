@@ -90,8 +90,41 @@ enum Layer {
     Loose,
 }
 
+/// What lights the vertices of an arena's part besides its own colours.
+#[derive(Clone, Copy, PartialEq)]
+enum Shade {
+    None,
+    /// The light from above.
+    Lit,
+    /// The floor of arena 3, its green doors.
+    Floor,
+    Door,
+    /// Its clouds, brighter when it lightens.
+    Cloud,
+}
+/// The light of an arena: from anywhere and from above, and the factors of the floor, the doors and the clouds.
+#[derive(Clone, Copy, Default)]
+pub struct Mood {
+    pub all: Vec3,
+    pub above: Vec3,
+    pub floor: Vec3,
+    pub door: Vec3,
+    pub cloud: f32,
+}
+/// The blade's light stays behind it for some steps, each time weaker.
+struct Ghost {
+    part: usize,
+    meshes: Vec<u32>,
+    past: Vec<Vec<Vertex>>,
+    step: u32,
+}
+/// The light comes from above and a little from where the fight is seen.
+const LIGHT: Vec3 = Vec3::new(0., 0.9, 0.436);
+const FADE: [f32; 5] = [0.6, 0.46, 0.32, 0.2, 0.1];
+
 struct Part {
     layer: Layer,
+    shade: Shade,
     seen: bool,
     /// Seen through.
     clear: bool,
@@ -303,6 +336,14 @@ pub struct Model {
     /// There is something under the units.
     bare: bool,
     running: Vec<Running>,
+    /// The backdrop's picture as the numbers of its colours, and those colours with their variants.
+    backdrop: Option<Running>,
+    skies: Vec<[[u8; 3]; 256]>,
+    sky_now: (usize, usize, i32),
+    ghost: Option<Ghost>,
+    /// A fighter flat and black on the floor: the mesh, its triangles and vertices.
+    dark: Option<(u32, Vec<u32>, Vec<Vertex>)>,
+    pub mood: Option<Mood>,
     night: i32,
     /// Behind everything of an arena.
     pub sky: [u8; 3],
@@ -312,8 +353,9 @@ pub struct Model {
 
 impl Drop for Model {
     fn drop(&mut self) {
-        for p in &self.parts {
-            scene::mesh(p.mesh, 0, Surface::Scenery, false, &[], &[]);
+        let ghosts = self.ghost.iter().flat_map(|g| &g.meshes);
+        for id in self.parts.iter().map(|p| p.mesh).chain(ghosts.copied()).chain(self.shadow()) {
+            scene::mesh(id, 0, Surface::Scenery, false, &[], &[]);
         }
         for &id in &self.materials {
             scene::material(id, [0; 2], Filter::Sharp, &[]);
@@ -344,6 +386,9 @@ pub struct Piece {
     pub picture: Option<usize>,
     /// Seen through.
     pub clear: bool,
+    /// Without light: its colours are its own.
+    pub unlit: bool,
+    pub name: String,
     pub points: Vec<Vertex>,
     pub indices: Vec<u32>,
     /// Of each vertex the joint of the skin, if there is one.
@@ -417,7 +462,8 @@ pub fn pieces(glb: &gltf::Gltf, actor: bool) -> Result<Vec<Piece>> {
                 morphs.push(deltas);
             }
             let clear = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
-            all.push(Piece { node: node.index(), picture, clear, points, indices, joints, morphs });
+            let (unlit, name) = (mat.unlit(), mat.name().unwrap_or_default().to_string());
+            all.push(Piece { node: node.index(), picture, clear, unlit, name, points, indices, joints, morphs });
         }
     }
     Ok(all)
@@ -439,6 +485,12 @@ impl Model {
             stance: vec![],
             bare: false,
             running: vec![],
+            backdrop: None,
+            skies: vec![],
+            sky_now: (0, 0, 0),
+            ghost: None,
+            dark: None,
+            mood: None,
             night: -1,
             sky: [0; 3],
             materials: vec![],
@@ -518,10 +570,37 @@ impl Model {
             if !actor {
                 let found = users.iter().find_map(|m| running(&model.file, m.name()?, id, &png));
                 model.running.extend(found);
+                let skies = match &model.file {
+                    f if f.ends_with("arena_01.glb") => 0..2,
+                    f if f.ends_with("arena_03.glb") => 2..6,
+                    _ => 0..0,
+                };
+                if i < count && !skies.is_empty() && users.iter().any(|m| m.name() == Some("sky")) {
+                    let all = crate::read("rules/skies.bin")?;
+                    let palettes = all.as_chunks::<1024>().0.get(skies).context("The skies are cut short")?;
+                    let color = |p: &[u8; 1024]| std::array::from_fn(|i| [p[i * 4], p[i * 4 + 1], p[i * 4 + 2]]);
+                    model.skies = palettes.iter().map(color).collect();
+                    let picture = png.clone();
+                    let (order, color, pace, lit, meshes) = (&[][..], [0; 3], 1, 0, vec![]);
+                    model.backdrop = Some(Running { material: id, picture, order, color, pace, lit, meshes });
+                }
             }
         }
-        for Piece { node, picture, clear, mut points, indices, joints, morphs } in pieces(glb, actor)? {
+        for Piece { node, picture, clear, unlit, name, mut points, indices, joints, morphs } in pieces(glb, actor)? {
+            // What a fighter has without light and seen through is light itself.
+            let glow = actor && clear && unlit;
+            if glow {
+                points.iter_mut().for_each(|v| v.material = [1., 1., 1., 0.5]);
+            }
             let clear = clear && !actor;
+            let shade = match &name[..] {
+                _ if actor => Shade::None,
+                "page14_4bpp_clut7980" if model.file.ends_with("arena_03.glb") => Shade::Floor,
+                "page25_4bpp_clut7a41" if model.file.ends_with("arena_03.glb") => Shade::Door,
+                "page15_4bpp_clut79c3" | "page15_4bpp_clut79c4" if unlit => Shade::Cloud,
+                _ if !unlit => Shade::Lit,
+                _ => Shade::None,
+            };
             for glass in if clear { &[false, true][..] } else { &[false] } {
                 // A plain colour is clear as a whole.
                 if clear && picture.is_none() && !glass {
@@ -533,9 +612,10 @@ impl Model {
                         v.material = [1.; 4];
                     }
                 }
-                ensure!(model.parts.len() < 128, "Too many primitives");
+                ensure!(model.parts.len() < 120, "Too many primitives");
                 let id = base + model.parts.len() as u32;
                 let surface = match (actor, glass) {
+                    (true, _) if glow => Surface::Additive,
                     (true, _) => Surface::Actor,
                     (_, true) => Surface::Translucent,
                     _ => Surface::Scenery,
@@ -543,13 +623,27 @@ impl Model {
                 let skip = if *glass { count } else { 0 };
                 let material = model.materials[picture.map_or(0, |n| n + first + skip)];
                 ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
-                if let Some(r) = model.running.iter_mut().find(|r| r.material == material) {
+                let pictures = model.running.iter_mut().chain(&mut model.backdrop);
+                if let Some(r) = pictures.into_iter().find(|r| r.material == material) {
                     r.meshes.push((id, surface, points.clone(), indices.clone()));
+                }
+                if glow && layer == Layer::Whole && model.file.contains("cygnus") && model.bones.skin.len() > 1 {
+                    let meshes: Vec<_> = (0..FADE.len() as u32).map(|n| base + 120 + n).collect();
+                    for &id in &meshes {
+                        ensure!(scene::mesh(id, material, surface, true, &points, &indices), "Mesh rejected");
+                    }
+                    model.ghost = Some(Ghost { part: model.parts.len(), meshes, past: vec![], step: 0 });
+                }
+                if actor && !glow {
+                    let (_, all, shape) = model.dark.get_or_insert((base + 126, vec![], vec![]));
+                    all.extend(indices.iter().map(|i| i + shape.len() as u32));
+                    shape.extend(points.iter().map(|v| Vertex { color: [0., 0., 0., 1.], material: [0.; 4], ..*v }));
                 }
                 model.parts.push(Part {
                     layer,
+                    shade,
                     seen: layer == Layer::Whole,
-                    clear: *glass,
+                    clear: *glass || glow,
                     mesh: id,
                     node,
                     posed: points.clone(),
@@ -560,12 +654,66 @@ impl Model {
             }
         }
         ensure!(!model.parts.is_empty(), "Empty model");
+        if let Some((id, indices, shape)) = &model.dark {
+            let (material, surface) = (model.materials[0], Surface::Scenery);
+            ensure!(scene::mesh(*id, material, surface, true, shape, indices), "Shadow rejected");
+        }
         Ok(())
     }
 
     /// Those that cover, or the clear ones.
     pub fn meshes(&self, clear: bool) -> impl Iterator<Item = u32> + '_ {
-        self.parts.iter().filter(move |p| p.seen && p.clear == clear).map(|p| p.mesh)
+        let past = |g: &Ghost| g.past.len().saturating_sub(1);
+        let ghosts = self.ghost.iter().filter(move |_| clear).flat_map(move |g| g.meshes.iter().take(past(g)));
+        self.parts.iter().filter(move |p| p.seen && p.clear == clear).map(|p| p.mesh).chain(ghosts.copied())
+    }
+    pub fn shadow(&self) -> Option<u32> {
+        self.dark.as_ref().map(|d| d.0)
+    }
+    /// Keeps where the blade was in the last steps of the fight.
+    pub fn haunt(&mut self, step: u32) -> Result<()> {
+        let Some(g) = &mut self.ghost else { return Ok(()) };
+        if g.step != step || g.past.is_empty() {
+            if step.abs_diff(g.step) > 2 {
+                g.past.clear();
+            }
+            g.step = step;
+            g.past.insert(0, self.parts[g.part].posed.clone());
+            g.past.truncate(FADE.len() + 1);
+        }
+        for ((id, past), fade) in g.meshes.iter().zip(g.past.iter().skip(1)).zip(FADE) {
+            let mut points = past.clone();
+            points.iter_mut().for_each(|v| v.material[3] *= fade);
+            ensure!(scene::mesh_move(*id, &points), "Cannot pose {}", self.file);
+        }
+        Ok(())
+    }
+    /// The backdrop in its palette `from`, or on the way from it to another.
+    pub fn paint(&mut self, from: usize, to: usize, t: f32) -> Result<()> {
+        let now = (from, to, (t * 64.) as i32);
+        if std::mem::replace(&mut self.sky_now, now) == now {
+            return Ok(());
+        }
+        let Some(r) = &self.backdrop else { return Ok(()) };
+        let t = now.2 as f32 / 64.;
+        let (first, from, to) = (&self.skies[0], &self.skies[from], &self.skies[to]);
+        let mix = |i: usize| -> [u8; 3] {
+            std::array::from_fn(|k| (f32::from(from[i][k]) * (1. - t) + f32::from(to[i][k]) * t) as u8)
+        };
+        let of: std::collections::BTreeMap<[u8; 3], [u8; 3]> = (0..256).rev().map(|i| (first[i], mix(i))).collect();
+        let mut im = r.picture.clone();
+        for p in im.pixels_mut().filter(|p| p[3] != 0) {
+            if let Some(&[r, g, b]) = of.get(&p.0[..3]) {
+                *p = image::Rgba([r, g, b, p[3]]);
+            }
+        }
+        let top = im.get_pixel(0, 0);
+        self.sky = if top[3] == 255 { [top[0], top[1], top[2]] } else { [0; 3] };
+        ensure!(scene::material(r.material, im.dimensions().into(), Filter::Sharp, &im), "Texture rejected");
+        for (id, surface, points, indices) in &r.meshes {
+            ensure!(scene::mesh(*id, r.material, *surface, true, points, indices), "Mesh rejected");
+        }
+        Ok(())
     }
     /// The first arena's light from the sunset (0) to dusk (1) and night (2), as its nodes take it.
     pub fn dusk(&mut self, night: f32) -> Result<()> {
@@ -579,7 +727,6 @@ impl Model {
             Vec3::from(keys[from]).lerp(keys[from + 1].into(), t)
         };
         let floor = mix([[0.97, 0.68, 0.72], [0.71, 0.69, 0.68], [1.; 3]]);
-        let sky = mix([[1.; 3], [0.55, 0.57, 0.62], [0.07, 0.13, 0.22]]);
         // The walls: from above, from the ring, from anywhere.
         let above = mix([[1.2, 1.1, 1.08], [0.9, 0.88, 0.86], [0.2; 3]]);
         let ring = Vec3::splat(0.25 + 1.75 * n.min(1.).powi(2));
@@ -590,7 +737,7 @@ impl Model {
                     0 => floor,
                     // (the posts stand too far out for the lamps)
                     3 => all * 1.3,
-                    4 => sky,
+                    4 => Vec3::ONE,
                     _ => {
                         let normal = Vec3::from_slice(&v.normal[..3]);
                         let inward = -Vec3::new(v.pos[0], 0., v.pos[2]).normalize_or_zero();
@@ -603,6 +750,7 @@ impl Model {
             }
             ensure!(scene::mesh_move(p.mesh, &p.posed), "Cannot light {}", self.file);
         }
+        self.paint(0, 1, n * 0.5)?;
         // The lamps are colors of the floor's picture.
         let Some(r) = self.running.iter().find(|r| r.order.is_empty()) else { return Ok(()) };
         let mut im = r.picture.clone();
@@ -718,9 +866,32 @@ impl Model {
                     out.pos[0] = 0.;
                 }
                 let [x, y, z, _] = v.normal;
-                out.normal = transform.transform_vector3(Vec3::new(x, y, z)).extend(0.).into();
+                let normal = transform.transform_vector3(Vec3::new(x, y, z));
+                out.normal = normal.extend(0.).into();
+                if let Some(mood) = &self.mood {
+                    let light = match p.shade {
+                        Shade::None => continue,
+                        Shade::Lit => mood.all + mood.above * normal.normalize_or_zero().dot(LIGHT).max(0.),
+                        Shade::Floor => mood.floor,
+                        Shade::Door => mood.door,
+                        Shade::Cloud => Vec3::splat(mood.cloud),
+                    };
+                    for k in 0..3 {
+                        out.color[k] = v.color[k] * light[k];
+                    }
+                }
             }
             ensure!(scene::mesh_move(p.mesh, &p.posed), "Cannot pose {}", self.file);
+        }
+        if let Some((id, _, shape)) = &mut self.dark {
+            // One who fell from the arena has none.
+            let over = placement.w_axis.y > -0.1;
+            let all = self.parts.iter().filter(|p| !p.clear).flat_map(|p| p.posed.iter().map(|v| (p.seen && over, v)));
+            for (flat, (seen, v)) in shape.iter_mut().zip(all) {
+                let [x, _, z] = v.pos;
+                flat.pos = if seen { [x, 0.012, z] } else { [0.; 3] };
+            }
+            ensure!(scene::mesh_move(*id, shape), "Cannot pose a shadow");
         }
         Ok(())
     }

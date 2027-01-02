@@ -1,7 +1,7 @@
 //! Only the displayed stage and the active costumes stay resident.
 use crate::{
     Catalog, Pick,
-    effects::{Sheet, Spark},
+    effects::Sheet,
     fight::{self, Fight, Phase, READY, SET, Snapshot},
     model::{self, Look, Model},
     player::{Ledge, MOST, Player},
@@ -10,7 +10,7 @@ use crate::{
 };
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Quat, Vec2, Vec3};
-use kumite_sdk::scene::{self, Filter, Light, Scene, Shadow, Surface, Vertex};
+use kumite_sdk::scene::{self, Filter, Light, Scene, Surface, Vertex};
 
 fn xyz(p: Vec2, y: f32) -> Vec3 {
     Vec3::new(p.x, y, p.y)
@@ -86,6 +86,15 @@ fn lines(mat: Mat4, units: f32) -> Vec<[Vec2; 2]> {
     }
     edges
 }
+/// How much brighter a flash makes everything.
+const FLASH: f32 = 1.4;
+/// Which flash it is over arena 3, and its step: first it lights the sky alone, then everything.
+pub fn lightning(ticks: u32) -> Option<(usize, usize)> {
+    // The steps of the flashes on the disc, over sixteen seconds.
+    const FLASHES: [u32; 13] = [0, 53, 58, 101, 134, 204, 247, 290, 296, 339, 392, 397, 440];
+    let step = ticks / 2 % 485;
+    FLASHES.iter().enumerate().find_map(|(i, &f)| (step.wrapping_sub(f) < 2).then(|| (i, (step - f) as usize + 1)))
+}
 /// Ticks of a pause before the camera goes around.
 const AROUND: u32 = 126;
 /// The tick of a result when the picture leaves the one who fell.
@@ -107,6 +116,10 @@ pub struct View {
     backs: Vec<u32>,
     solid: Option<Vec<Vertex>>,
     face: Option<Vec<Vertex>>,
+    shell: Option<Vec<Vertex>>,
+    bolts: bool,
+    /// A flash lights everything.
+    flash: bool,
 }
 /// After those of the models.
 const EFFECTS: u32 = (1 + MOST as u32) * 128;
@@ -128,40 +141,55 @@ impl View {
     }
     fn stage(&mut self, data: &Catalog, arena: usize, clock: u32) -> Result<()> {
         let m = self.load(0, &data.arenas[arena].file)?;
+        let flash = lightning(clock).filter(|_| arena == 2).map_or(0, |f| f.1);
+        if arena == 2 {
+            m.paint(0, [0, 2, 3][flash], 1.)?;
+        }
+        // The door's green goes down and up again in eight pictures.
+        let low = [0., 0., 0.33, 0.92, 1., 1., 0.64, 0.12][(clock / 6 % 8) as usize];
+        let door = Vec3::ONE.lerp(Vec3::new(0.52, 0.655, 0.31), low);
+        let cloud = [1., 1.9, 1.9][flash];
+        let bright = [1., 1., FLASH][flash];
+        m.mood = match arena {
+            2 => Some(([0.33, 0.34, 0.34], [0.9, 0.9, 0.88])),
+            3 => Some(([0.26, 0.29, 0.29], [1.3, 1.2, 1.4])),
+            _ => None,
+        }
+        .map(|(all, above)| model::Mood {
+            all: Vec3::from(all) * bright,
+            above: Vec3::from(above) * bright,
+            floor: Vec3::new(1.58, 1.6, 1.46) * if flash == 2 { 1.14 } else { 1. },
+            door,
+            cloud,
+        });
         if let Some(c) = m.bones.clips.first() {
             m.pose(Mat4::IDENTITY, Some(0), (clock as f32 / 60.) % c.seconds.max(0.01))?;
         }
         m.run(clock)?;
+        self.flash = flash == 2;
         Ok(())
     }
     fn show(&self, eye: Vec3, aim: Vec3, actors: &[Vec2], tick: u32) -> Scene {
         let mut s = Scene::new(eye.into(), aim.into(), 0.64);
         s.background = self.slots[0].as_ref().map(|m| m.sky);
         s.tick = tick;
-        s.ambient = [0.70, 0.72, 0.77];
-        s.fill = [0.08, 0.08, 0.08];
+        // (a hue of it would colour the arena too, whose light is its own)
+        s.ambient = [0.77; 3];
         let dir = [0.32, 0.84, 0.43];
         s.lights[0] = Light { toward: dir, color: [0.51, 0.46, 0.41] };
         s.lights[1] = Light { toward: [-0.6, 0.45, -0.65], color: [0.24, 0.31, 0.48] };
-        if let Some(n) = self.night {
-            let warm = 1. - n.min(1.);
-            s.ambient =
-                (Vec3::from(s.ambient) * Vec3::new(1. + 0.08 * warm, 1. - 0.05 * warm, 1. - 0.08 * warm)).into();
-            if n > 1. {
-                // Lit by the lamps in the floor.
-                s.ambient = [0.16, 0.17, 0.2];
-                s.fill = [0.; 3];
-                s.lights[0].color = [0.12; 3];
-                s.lights[1] = Light { toward: [0.1, -0.75, 0.65], color: [0.95, 0.95, 1.] };
-                s.lights[2] = Light { toward: [-0.1, -0.75, -0.65], color: [0.95, 0.95, 1.] };
-            }
+        if self.night.is_some_and(|n| n > 1.) {
+            // Lit by the lamps in the floor.
+            s.ambient = [0.18; 3];
+            s.lights[0].color = [0.12; 3];
+            s.lights[1] = Light { toward: [0.1, -0.75, 0.65], color: [0.95, 0.95, 1.] };
+            s.lights[2] = Light { toward: [-0.1, -0.75, -0.65], color: [0.95, 0.95, 1.] };
         }
-        let corner = |pick: fn(Vec2, Vec2) -> Vec2| actors.iter().copied().reduce(pick);
-        if let (Some(a), Some(b)) = (corner(Vec2::min), corner(Vec2::max)) {
-            // Two are the corners themselves.
-            let [a, b] = if actors.len() < 3 { [actors[0], *actors.last().unwrap_or(&a)] } else { [a, b] };
-            s.shadow = Some(Shadow { toward: dir, floor: 0., alpha: 0.92, around: [a, b].map(|p| xyz(p, 0.).into()) });
+        if self.flash {
+            let colors = s.lights.iter_mut().map(|l| &mut l.color).chain([&mut s.ambient]);
+            colors.for_each(|c| *c = c.map(|v| v * FLASH));
         }
+        s.meshes.extend(self.slots[1..].iter().take(actors.len()).flatten().filter_map(Model::shadow));
         for clear in [false, true] {
             for m in self.slots.iter().take(1 + actors.len()).flatten() {
                 s.meshes.extend(m.meshes(clear));
@@ -232,6 +260,7 @@ impl View {
             lift = lift.max(p.placed(shot.mix).1);
             let (slot, time, previous) = p.motion(&f.rules[i], shot.mix).context("Missing move")?;
             m.play(place(p, shot.mix), slot, time, previous, &look)?;
+            m.haunt(shot.ticks / 2)?;
         }
         let mut scene = if at.len() > 2 {
             self.among(f, &shot, &at, height, lift.max(0.), aspect)
@@ -260,8 +289,10 @@ impl View {
         };
         let mut all = crate::effects::scenery(arena, shot.ticks);
         all.extend(&shot.effects.sparks);
+        let mut shells = vec![];
         for s in shot.shots.iter().flatten() {
-            all.push(Spark { age: s.age, ..Spark::new(crate::effects::GLOW, s.place, Vec3::ZERO) });
+            let at = Mat4::from_rotation_translation(Quat::from_rotation_arc(Vec3::Z, s.way()), s.shown(shot.mix));
+            shells.push(at);
         }
         let forward = (Vec3::from(scene.target) - Vec3::from(scene.eye)).normalize();
         let right = forward.cross(Vec3::Y).normalize_or(Vec3::X);
@@ -272,6 +303,61 @@ impl View {
             quads.resize(MANY * 4, Vertex::default());
             ensure!(scene::mesh_move(EFFECTS + n as u32, &quads), "Effects rejected");
             scene.meshes.push(EFFECTS + n as u32);
+        }
+        if !shells.is_empty() {
+            self.shells(scene, &shells)?;
+        }
+        if let Some((which, _)) = lightning(shot.ticks).filter(|_| arena == 2) {
+            self.bolt(scene, which)?;
+        }
+        Ok(())
+    }
+    /// The bolt of a flash, from the clouds to the horizon.
+    fn bolt(&mut self, scene: &mut Scene, which: usize) -> Result<()> {
+        const BOLT: u32 = EFFECTS + 40;
+        if !self.bolts {
+            let im = crate::png(&crate::read("images/bolts.png")?)?;
+            ensure!(scene::material(BOLT, im.dimensions().into(), Filter::Sharp, &im), "Bolts rejected");
+            self.bolts = true;
+        }
+        // Around where the picture looks at the start of a round: some are behind the walls.
+        let (sin, cos) = (std::f32::consts::PI + ((which * 7 % 13) as f32 - 6.) * 0.12).sin_cos();
+        let (middle, aside) = (Vec3::new(sin, 0., cos) * 110., Vec3::new(cos, 0., -sin) * 3.);
+        // They lie on the sheet, one below the other.
+        let row = (which % 2) as f32 * 0.5;
+        let corner = |across: f32, down: f32| Vertex {
+            pos: (middle + aside * (across * 2. - 1.) + Vec3::Y * (29. - 30. * down)).into(),
+            uv: [down * 144. / 256., row + across * 0.48],
+            color: [1.; 4],
+            material: [1.; 4],
+            normal: [0.; 4],
+        };
+        let points = [corner(0., 0.), corner(1., 0.), corner(1., 1.), corner(0., 1.)];
+        ensure!(scene::mesh(BOLT, BOLT, Surface::Translucent, true, &points, &[0, 1, 2, 0, 2, 3]), "Bolts rejected");
+        scene.meshes.push(BOLT);
+        Ok(())
+    }
+    /// WILD3's shells in the air.
+    fn shells(&mut self, scene: &mut Scene, all: &[Mat4]) -> Result<()> {
+        const SHELL: u32 = EFFECTS + 30;
+        if self.shell.is_none() {
+            let glb = model::open(&crate::read("models/shell.glb")?)?;
+            let shell = model::pieces(&glb, true)?.pop().context("Empty shell")?;
+            ensure!(scene::material(SHELL, [1, 1], Filter::Sharp, &[255; 4]), "White texture");
+            for n in 0..MOST as u32 {
+                let (points, indices) = (&shell.points, &shell.indices);
+                ensure!(scene::mesh(SHELL + n, SHELL, Surface::Actor, true, points, indices), "Mesh rejected");
+            }
+            self.shell = Some(shell.points);
+        }
+        for (id, at) in (SHELL..).zip(all) {
+            let mut points = self.shell.clone().context("No shell")?;
+            for v in &mut points {
+                v.pos = at.transform_point3(v.pos.into()).into();
+                v.normal = at.transform_vector3(Vec3::from_slice(&v.normal[..3])).extend(0.).into();
+            }
+            ensure!(scene::mesh_move(id, &points), "Cannot pose a shell");
+            scene.meshes.push(id);
         }
         Ok(())
     }
@@ -453,7 +539,7 @@ impl View {
                 m.pose(mat, Some(0), (tick as f32 / 60.) % m.bones.clips[0].seconds.max(0.01))?;
                 m
             };
-            scene.meshes.extend(model.meshes(false));
+            scene.meshes.extend(model.meshes(false).chain(model.meshes(true)));
         }
         scene::show(Some(scene));
         Ok(())

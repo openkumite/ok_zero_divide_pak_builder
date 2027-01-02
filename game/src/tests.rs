@@ -1,6 +1,6 @@
 use super::*;
 use crate::fight::{CLOCK, GRAB, GUARD, KICK, PUNCH, Phase, Response};
-use crate::player::{ARMOR, EDGE, FULL, Ledge, PARTS, Player};
+use crate::player::{ARMOR, EDGE, FULL, Ledge, PARTS, Player, Reaction};
 use crate::rules::{Rules, Throw, pad};
 use button::{DOWN, LEFT, RIGHT, UP};
 use sdk::Call;
@@ -1018,6 +1018,49 @@ fn arenas_have_their_animals_and_fires() {
     // Birds cross to the left, seen from the ring toward the jungle.
     assert!(first(300).z < 0. && first(360).x < first(300).x);
     for ticks in [0, 77, 100_000] {
-        assert_eq!([5, 6, 7].map(|a| crate::effects::scenery(a, ticks).len()), [7, 4, 0]);
+        assert_eq!([5, 6, 8].map(|a| crate::effects::scenery(a, ticks).len()), [7, 4, 0]);
     }
+    // A drop falls to the floor of the last one, splashes there, and the next one waits.
+    let drop = |step: u32| crate::effects::scenery(7, step * 2).first().map(|s| s.place.y);
+    assert!(drop(0) > drop(17) && drop(17) > drop(18) && drop(18) > Some(0.) && drop(27).is_none());
+}
+
+#[test]
+fn dracos_breath_burns_a_little_at_a_time() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    for (id, zone) in [(0x81, "ahead"), (0x84, "up"), (0x87, "low")] {
+        let mut f = fight(Mode::Versus, [6, 0], 3.5)?;
+        play(&mut f, &[0; 8], 0, 0);
+        f.players[0].id = id;
+        f.players[0].tick = 0;
+        play(&mut f, &[], 0, 60);
+        let lost = FULL - f.players[1].hp;
+        assert!(lost % 3 == 0 && lost < FULL / 4, "{zone}: {lost}");
+        assert_eq!(lost == 0, zone == "up", "{zone}: {lost}");
+    }
+    Ok(())
+}
+#[test]
+fn it_lightens_for_two_steps_at_a_time() {
+    use crate::view::lightning;
+    assert_eq!([0, 2, 4, 106, 970].map(|t| lightning(t).map_or(0, |f| f.1)), [1, 2, 0, 1, 1]);
+    assert_eq!((0..970).filter(|&t| lightning(t).is_some()).count(), 13 * 4);
+}
+#[test]
+fn one_hit_on_the_ground_still_gets_up() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    for (lying, hit) in [(0x42, 0x51), (0x43, 0x52)] {
+        let mut f = fight(Mode::Versus, [0, 1], 4.)?;
+        f.players[1].balance = -100;
+        f.players[1].reaction = Some(Reaction { id: lying, damage: 0, launch: None });
+        play(&mut f, &[], 0, 10);
+        f.players[1].reaction = Some(Reaction { id: hit, damage: 5, launch: None });
+        play(&mut f, &[], 0, 200);
+        assert_eq!(f.players[1].id, 0, "stuck after {hit:#x}");
+    }
+    Ok(())
 }

@@ -287,7 +287,7 @@ impl Divide {
         ] {
             image(id, name)?;
         }
-        for (i, palette) in [5, 7, 6, 8, 9, 12, 11, 10].into_iter().enumerate() {
+        for (i, palette) in [5, 6, 7, 8, 9, 12, 11, 10].into_iter().enumerate() {
             image(30 + i as u32, &format!("systim_02_pal{palette:02}"))?;
         }
         for i in 1..=COUNT {
@@ -958,10 +958,10 @@ fn paint(units: &image::RgbaImage, g: &Fight, painted: &mut [Option<[u8; 16]>; 2
         let im = image::RgbaImage::from_fn(48, 32, |dx, dy| {
             let n = units.get_pixel(x + dx, y + dy)[0];
             image::Rgba(match n {
-                0 | 1 => [0, 0, 0, 128],
+                0 | 1 => [0; 4],
                 _ => match state[usize::from(n) % 16] {
                     8 => [255; 4],
-                    7 => [0, 0, 0, 40],
+                    7 => [0; 4],
                     6 => [16, 16, 255, 255],
                     5 => [24, 200, 40, 255],
                     4 => [255, 255, 16, 255],
@@ -971,6 +971,18 @@ fn paint(units: &image::RgbaImage, g: &Fight, painted: &mut [Option<[u8; 16]>; 2
             })
         });
         sdk::texture(picture::UNITS + i as u32, [48, 32], false, &im);
+        // What the panel takes off the picture behind it: less where a unit is whole.
+        let shade = image::RgbaImage::from_fn(48, 32, |dx, dy| {
+            let n = units.get_pixel(x + dx, y + dy)[0];
+            let corner = (dx == 0 || dx == 47) && (dy == 0 || dy == 31);
+            image::Rgba(match n {
+                _ if corner => [0; 4],
+                0 | 1 => [80, 80, 72, 255],
+                _ if state[usize::from(n) % 16] == 7 => [48, 48, 40, 255],
+                _ => [0; 4],
+            })
+        });
+        sdk::mixed(picture::SHADES + i as u32, [48, 32], &shade);
     }
 }
 

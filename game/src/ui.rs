@@ -7,7 +7,7 @@ use crate::{
     rules::Rules,
 };
 use glam::{Vec2, Vec3};
-use kumite_sdk::{Align, Draw, Row, scene::Scene};
+use kumite_sdk::{Align, Draw, Mix, Row, scene::Scene};
 
 type Color = [u8; 4];
 const WHITE: Color = [241, 249, 255, 255];
@@ -41,6 +41,7 @@ pub mod picture {
     pub const STONE: u32 = 49;
     /// The state of each of two fighters.
     pub const UNITS: u32 = 52;
+    pub const SHADES: u32 = 54;
 }
 use picture as pic;
 /// The four players'.
@@ -615,27 +616,38 @@ impl Canvas {
 
     /// The state of two, as on the disc.
     fn bars(&mut self, g: &Divide, f: &Fight) {
-        const EDGE: Color = [170, 178, 206, 255];
-        const EMPTY: Color = [4, 18, 52, 255];
+        const EDGE: Color = [160, 168, 192, 255];
+        const EMPTY: Color = [0, 16, 48, 255];
+        /// The disc's lines of the two bars, from the top one down.
+        const LIFE: [[u8; 3]; 8] = [
+            [8, 8, 8],
+            [216, 200, 96],
+            [232, 216, 152],
+            [200, 176, 72],
+            [192, 168, 64],
+            [168, 136, 32],
+            [136, 96, 0],
+            [0, 16, 48],
+        ];
+        const POISE: [[u8; 3]; 5] = [[0, 0, 0], [160, 224, 208], [120, 200, 176], [64, 168, 128], [0, 16, 48]];
         for (i, p) in f.players.iter().enumerate() {
             let left = i == 0;
             // The same on both sides, as in a mirror.
             let at = |x: f32, w: f32| if left { x } else { 512. - x - w };
+            let panel = self.spot([at(8., 48.), 22., 48., 32.]);
+            self.list.push(Draw::Mixed { picture: pic::SHADES + i as u32, at: panel, mix: Mix::Subtract(1.) });
             self.piece(pic::UNITS + i as u32, [0., 0., 256., 256.], [at(8., 48.), 22., 48., 32.], FULL_TINT);
             self.emblem(p.fighter, at(32., 0.), 69., 255);
             let life = 170. * p.trailing_hp.clamp(0, FULL) as f32 / FULL as f32;
             let poise = 98. * p.balance.clamp(0, FULL) as f32 / FULL as f32;
-            for ([x, y, w, h], full, color) in
-                [([59., 23., 172., 10.], life, [222, 186, 84]), ([131., 34., 100., 7.], poise, [92, 196, 168])]
+            for ([x, y, w, h], full, colors) in
+                [([59., 23., 172., 10.], life, &LIFE[..]), ([131., 34., 100., 7.], poise, &POISE[..])]
             {
                 self.fill([at(x, w), y, w, h], EDGE);
                 self.fill([at(x + 1., w - 2.), y + 1., w - 2., h - 2.], EMPTY);
-                let lines = h as usize - 2;
-                for line in 0..lines {
-                    // Light in the middle.
-                    let t = (line as f32 + 0.5) / lines as f32 * 2. - 1.;
-                    let light = 1.12 - 0.42 * t * t;
-                    let [r, g, b] = color.map(|c: u8| (f32::from(c) * light).min(255.) as u8);
+                // The frame is darker below.
+                self.fill([at(x, w), y + h - 1., w, 1.], [112, 128, 152, 255]);
+                for (line, &[r, g, b]) in colors.iter().enumerate() {
                     self.fill([at(x + w - 1. - full, full), y + 1. + line as f32, full, 1.], [r, g, b, 255]);
                 }
             }
