@@ -1285,3 +1285,67 @@ fn a_kept_round_plays_the_same_again() -> Result<()> {
     assert_eq!(g.page, Page::Reels);
     Ok(())
 }
+
+#[test]
+fn a_challenger_takes_the_tower() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut g = Divide::open()?;
+    g.choose(0);
+    (g.beaten, g.arcade_score) = (1, 700);
+    g.tower();
+    g.start(Mode::Arcade);
+    let press = |side, k| Input { keys: vec![(side, k)], ..Input::default() };
+    let until_play = |g: &mut Divide| {
+        for _ in 0..600 {
+            if g.game.as_ref().unwrap().phase == Phase::Play {
+                return;
+            }
+            g.battle(&Input::default());
+        }
+        panic!("the round does not start");
+    };
+    let win = |g: &mut Divide, who: usize| {
+        for _ in 0..g.options.goal {
+            until_play(g);
+            let fight = g.game.as_mut().unwrap();
+            (fight.players[1 - who].hp, fight.time) = (1, 1);
+            for _ in 0..1500 {
+                g.battle(&Input::default());
+                if g.asks() || g.page != Page::Battle || matches!(g.game.as_ref().unwrap().phase, Phase::Ready(_)) {
+                    break;
+                }
+            }
+        }
+    };
+    until_play(&mut g);
+    for k in [(1, Key::Start), (0, Key::Button(2))] {
+        g.battle(&press(k.0, k.1));
+    }
+    (0..COMES).for_each(|_| g.battle(&Input::default()));
+    g.draw([960., 720.])?;
+    g.battle(&press(1, Key::Right));
+    g.battle(&press(1, Key::Button(2)));
+    let fight = g.game.as_ref().unwrap();
+    assert_eq!((fight.mode, fight.players[1].fighter, fight.score[0]), (Mode::Versus, 1, 700));
+    // The challenger wins; the other is asked, and may try again before giving up.
+    win(&mut g, 1);
+    assert!(g.asks());
+    assert_eq!((g.seat, g.beats, g.beaten, g.saved.units[1].used), (1, 1, 0, 1));
+    g.battle(&press(1, Key::Start));
+    assert!(g.asks());
+    g.battle(&press(0, Key::Start));
+    win(&mut g, 1);
+    assert_eq!(g.beats, 2);
+    for k in [Key::Up, Key::Start] {
+        g.battle(&press(0, k));
+    }
+    assert_eq!(g.page, Page::Briefing);
+    g.draw([960., 720.])?;
+    // They go on from their own side.
+    g.start(Mode::Arcade);
+    win(&mut g, 1);
+    assert_eq!((g.page, g.beaten.count_ones(), g.tally), (Page::Briefing, 1, [2, 0, 0]));
+    Ok(())
+}

@@ -22,6 +22,8 @@ pub struct Reel {
     goal: u8,
     breaks: bool,
     health: [u8; 2],
+    #[serde(default)]
+    seat: usize,
     /// What both held, and for how many ticks.
     runs: Vec<(u16, [u16; 2])>,
     /// It cannot be deleted.
@@ -43,6 +45,7 @@ impl Reel {
             goal: g.goal,
             breaks: g.breaks,
             health: g.health,
+            seat: g.seat,
             runs: vec![],
             locked: false,
         }
@@ -58,6 +61,7 @@ impl Reel {
         let mut g = Fight::new(self.mode, self.picks.map(|p| p.id))?;
         g.enter(self.arena);
         g.set_handicap(self.health);
+        g.seat = self.seat;
         (g.round, g.wins, g.seed, g.skill) = (self.round, self.wins.clone(), self.seed, self.skill);
         (g.limit, g.time, g.goal, g.breaks) = (self.limit, self.limit, self.goal, self.breaks);
         match self.boss {
@@ -72,6 +76,7 @@ impl Reel {
             && self.arena < STAGES
             && self.boss.is_none_or(|b| b < 2)
             && self.wins.len() == 2
+            && self.seat < 2
             && matches!(self.mode, Mode::Arcade | Mode::Solo | Mode::Versus)
     }
 }

@@ -42,11 +42,12 @@ over the first fighter.
 - **1 Player** is the disc's tower. Choose a fighter with Left / Right, change costume with Up / Down and
   confirm with Enter. On the map Left / Right picks the next room of the level: three, then four, then the
   two bosses. After a win the map comes back, after a loss the game asks whether to continue. Score and
-  time carry forward.
+  time carry forward. A second player with a gamepad can press Start in a fight: both then play a match for the
+  tower, and the winner goes on in it. Who took it from the other starts at the bottom.
 - **VS Play** lets both players pick at once. On a shared keyboard P1 uses A / D and V to lock in. P2 uses
   Left / Right and the period key to lock in. Esc unlocks the picks. The match starts once both players
   confirm, in the second player's home arena.
-- **Option** sets CPU level, rounds to win (2–4), time limit, view mode, VS handicap, music (D.J.), UNIT
+- **Option** sets CPU level, rounds to win (2–5), time limit, view mode, VS handicap, music (D.J.), UNIT
   BREAK, and the controls. Use Left / Right to change a setting; for the handicap Left is player 1 and
   Right is player 2, 100, 75, 50 or 25 percent of the health. Settings last for the session, best time
   and score are kept.
@@ -58,7 +59,7 @@ over the first fighter.
   arena.
 
 1 Player and VS Play show the rotating portraits and a 99-second selection timer.
-At zero the game accepts the current picks. Turn on **Option → Bonus**
+At zero the game accepts the current picks. Turn on **Option → Extra → ALL**
 to add Zulu, Xtal and Neco to these modes. Extra always offers all eleven.
 
 **View Mode** starts on Normal. Switch alternates the camera angle each round.

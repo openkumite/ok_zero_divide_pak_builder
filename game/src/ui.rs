@@ -329,6 +329,24 @@ impl Canvas {
             self.big(pic::WIDE, x + 9., y + 4. + 18. * i as f32, text, tint);
         }
     }
+    /// A challenger comes, and chooses in a small window on their side.
+    fn join(&mut self, g: &Divide, n: u32) {
+        if n < crate::COMES {
+            if (n / 8).is_multiple_of(2) {
+                self.big(pic::WIDE, 88., 101., "NEW CHALLENGER COMES!", FULL_TINT);
+            }
+            return;
+        }
+        let x = [94., 311.][1 - g.seat];
+        if n / 16 % 2 == 1 {
+            self.small(pic::PLAIN, x + 4., 86., "PLAYER SELECT", 8., FULL_TINT);
+        }
+        self.fill([x, 97., 107., 86.], [112, 112, 112, 255]);
+        self.fill([x + 2., 99., 105., 84.], [56, 56, 56, 255]);
+        self.fill([x + 5., 101., 97., 79.], [0, 0, 0, 255]);
+        self.piece(11 + g.rival.id as u32, [0., 0., 256., 256.], [x + 5., 100., 96., 80.], FULL_TINT);
+        self.small(pic::BLUE, x + 8., 102., NAMES[g.rival.id], 8., FULL_TINT);
+    }
     /// The kept rounds and what can be done with them.
     fn reels(&mut self, s: &crate::reel::Shelf) {
         self.heading(4, 0., "");
@@ -651,6 +669,10 @@ impl Canvas {
             text(self, 128., y, name);
             right(self, 230., y, value.to_string());
         }
+        if g.beats > 0 {
+            text(self, 128., 216., "BEAT");
+            right(self, 230., 216., g.beats.to_string());
+        }
         for (x, y, name) in [
             (328., 44., "LEVEL 4"),
             (328., 90., "LEVEL 3"),
@@ -660,8 +682,9 @@ impl Canvas {
         ] {
             text(self, x, y, name);
         }
-        let boxes = [(24., 144., pic::WIDE), (392., 16., pic::WIDE_RED)];
-        for ((x, y, font), id) in boxes.into_iter().zip([g.picks[0].id, g.foe()]) {
+        let [mine, other] = [[pic::WIDE, pic::WIDE_RED], [pic::WIDE_RED, pic::WIDE]][g.seat];
+        let boxes = [(24., 144., mine), (392., 16., other)];
+        for ((x, y, font), id) in boxes.into_iter().zip([g.picks[g.seat].id, g.foe()]) {
             self.fill([x, y, 96., 80.], [0, 0, 0, 255]);
             let step = pic::BOARD + g.clock / 3 % 14;
             self.piece(step, [0., 0., 256., 256.], [x, y, 96., 80.], [107, 107, 107, 255]);
@@ -745,6 +768,9 @@ impl Canvas {
             }
         }
         self.y = margin;
+        if let Some(n) = g.join {
+            return self.join(g, n);
+        }
         if f.paused {
             if f.guide {
                 self.rect(self.screen(), [3, 6, 15, 165]);
@@ -938,9 +964,12 @@ impl Canvas {
         self.fill([236., 23., 40., 18.], EDGE);
         self.fill([237., 24., 38., 16.], EMPTY);
         self.big(pic::WIDE, 240., 24., &timer(f), FULL_TINT);
-        let ready = matches!(f.phase, Phase::Ready(_));
-        if f.mode == Mode::Arcade && g.blink() && !f.paused && !g.asks() && !ready {
-            self.piece(pic::PLAIN, [0., 120., 152., 8.], [296., 14., 152., 8.], FULL_TINT);
+        if g.welcome() && g.blink() && g.join.is_none() {
+            self.piece(pic::PLAIN, [0., 120., 152., 8.], [[296., 64.][f.seat], 14., 152., 8.], FULL_TINT);
+        }
+        if g.beats > 0 && g.show.is_none() && f.mode == Mode::Arcade {
+            let text = format!("BEAT {}", g.beats);
+            self.small(pic::PLAIN, [64., 448. - 8. * text.len() as f32][g.seat], 14., &text, 8., FULL_TINT);
         }
         if f.mode != Mode::Practice {
             self.small(pic::GOLD, 432., 216., &long(f.clock), 8., FULL_TINT);

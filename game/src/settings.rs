@@ -76,7 +76,7 @@ impl Settings {
     pub fn change(&mut self, row: usize, d: isize) {
         match row {
             0 => self.difficulty = cycle(self.difficulty, d, 3),
-            1 => self.goal = 2 + cycle(self.goal as usize - 2, d, 3) as u8,
+            1 => self.goal = 2 + cycle(self.goal as usize - 2, d, 4) as u8,
             2 => {
                 let times = [30, 45, 60, 75, 90, 0];
                 let i = times.iter().position(|t| *t == self.seconds).unwrap_or(2);
