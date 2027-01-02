@@ -1090,6 +1090,39 @@ fn dracos_breath_burns_a_little_at_a_time() -> Result<()> {
     Ok(())
 }
 #[test]
+fn a_blocked_breath_costs_nothing_and_sounds_twice_at_most() -> Result<()> {
+    if !pak()? {
+        return Ok(());
+    }
+    let mut f = fight(Mode::Versus, [6, 4], 2.4)?;
+    play(&mut f, &[0; 8], GUARD, 0);
+    f.players[0].id = 0x81;
+    f.players[0].tick = 0;
+    let mut heard = vec![];
+    for _ in 0..120 {
+        f.tick(&pads(0, GUARD));
+        heard.extend(f.heard.iter().copied());
+    }
+    assert_eq!(f.players[1].hp, FULL);
+    assert!(
+        matches!(heard[..], [crate::effects::GUARDED] | [crate::effects::GUARDED, crate::effects::GUARDED]),
+        "{heard:?}"
+    );
+    Ok(())
+}
+#[test]
+fn the_first_flames_stop_sooner_than_the_later_ones() {
+    let way = |stop| {
+        let (mut speed, mut way) = (1., 0.);
+        for age in 1..=31 {
+            speed *= crate::effects::slowing(age, stop);
+            way += speed;
+        }
+        (way, speed)
+    };
+    assert!(way(24).0 < way(48).0 && way(24).1 == 0. && way(48).1 > 0.3);
+}
+#[test]
 fn it_lightens_for_two_steps_at_a_time() {
     use crate::view::lightning;
     assert_eq!([0, 2, 4, 106, 970].map(|t| lightning(t).map_or(0, |f| f.1)), [1, 2, 0, 1, 1]);

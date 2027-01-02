@@ -144,6 +144,8 @@ struct Puff {
     place: Vec3,
     speed: Vec3,
     age: u8,
+    /// Steps until it stands still.
+    stop: u8,
 }
 #[derive(Clone, Copy)]
 pub struct Shot {
@@ -1034,30 +1036,35 @@ impl Fight {
         }
         Event::None
     }
-    /// DRACO breathes out a puff every other step; each goes on by itself, slower and slower.
+    /// DRACO breathes out a puff every other step, seven in all; each goes on by itself, slower and slower.
     fn breathe(&mut self, bound: &[bool]) -> Event {
         for i in (0..self.players.len()).filter(|&i| !bound[i]) {
             let p = self.players[i];
             let Some(kind) = self.rules[i].get(p.id).and_then(Move::breath).filter(|&k| k < BREATHS.len()) else {
                 continue;
             };
-            let Some(head) = self.body(i).filter(|_| p.tick % 2 == 1).map(|b| b.volumes[0].1 * UNIT) else { continue };
+            let Some(head) = self.body(i).filter(|_| p.tick % 2 == 1 && p.tick < 14).map(|b| b.volumes[0].1 * UNIT)
+            else {
+                continue;
+            };
             let (ahead, way) = (facing(p.heading), BREATHS[kind].0);
             let way = Vec3::new(ahead.x * way.x, way.y, ahead.y * way.x);
             let (place, speed) = (head + way * 72. * UNIT, way * 40. * UNIT);
-            self.puffs.push(Puff { by: i, kind, heading: p.heading, place, speed, age: 0 });
-            self.effects.add(effects::FLAME, place, speed);
+            // The later ones go further and catch up with the first (measured in recordings).
+            let stop = 22 + 2 * p.tick as u8;
+            self.puffs.push(Puff { by: i, kind, heading: p.heading, place, speed, age: 0, stop });
+            self.effects.flame(place, speed, stop);
         }
         let mut event = Event::None;
         for mut p in std::mem::take(&mut self.puffs) {
             p.place += p.speed;
-            p.speed *= 1. - 1. / (40. - f32::from(p.age));
             p.age += 1;
+            p.speed *= effects::slowing(p.age, p.stop);
             let (_, launch, zone) = BREATHS[p.kind];
             let blow = Blow { life: BREATH[0], balance: BREATH[1], launch, breaks: 0, push: p.heading, side: 0 };
             // While the first one that burns makes someone reel, those that arrive fly past (two recorded breaths).
             let foe = &self.players[self.players[p.by].foe];
-            let fresh = matches!(foe.id, 0x1d..=0x30) && foe.before != foe.id && matches!(foe.tick, 1..=5);
+            let fresh = matches!(foe.id, 0x17..=0x30) && foe.before != foe.id && matches!(foe.tick, 1..=5);
             if fresh && foe.pos.distance(Vec2::new(p.place.x, p.place.z)) < 0.5 {
                 continue;
             }
@@ -1071,13 +1078,11 @@ impl Fight {
                 Event::None => {}
                 e => {
                     self.effects.douse(p.place);
-                    if e != Event::Guard {
-                        self.heard.truncate(heard);
-                        // Twice in a recorded breath, a third of a second apart.
-                        if self.ticks.abs_diff(self.burnt) >= 20 {
-                            self.burnt = self.ticks;
-                            self.heard.push(effects::BURN);
-                        }
+                    self.heard.truncate(heard);
+                    // At most twice in a recorded breath, a third of a second apart.
+                    if self.ticks.abs_diff(self.burnt) >= 20 {
+                        self.burnt = self.ticks;
+                        self.heard.push(if e == Event::Guard { effects::GUARDED } else { effects::BURN });
                     }
                     event = event.or(e);
                 }
