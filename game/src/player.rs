@@ -81,7 +81,11 @@ pub struct Player {
     pub bound: bool,
     /// Steps left to turn to another opponent.
     pub swing: u8,
+    /// The steps it has been at the bottom, out of the ring.
+    pub rest: u16,
     pub combo: u8,
+    /// The last long combo and the steps it is still told.
+    pub praise: (u8, u8),
     pub ledge: Option<Ledge>,
     pub out: bool,
     /// Damage a throw does on landing.
@@ -144,7 +148,9 @@ impl Player {
             thrower: foe,
             bound: false,
             swing: 0,
+            rest: 0,
             combo: 0,
+            praise: (0, 0),
             ledge: None,
             out: false,
             pending: None,

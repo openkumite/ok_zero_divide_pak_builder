@@ -23,6 +23,11 @@ pub const GO: u16 = 30;
 pub const POSE: u16 = 150;
 pub const WINNER: u16 = 290;
 pub const OVER: u16 = 348;
+/// After a fall: when the picture leaves the fallen one for the winner, the steps from the landing to that, and the next
+/// round if it ended by the fall itself.
+pub const CUT: u16 = 229;
+const LYING: u16 = 63;
+const OUT: u16 = CUT + 226;
 /// When TIME OVER shows; DRAW, also after a K.O. of both; and the end of a round that nobody won.
 pub const TIMEOUT: [u16; 2] = [6, 126];
 pub const DRAW: [u16; 2] = [136, 256];
@@ -37,8 +42,19 @@ const PATIENCE: u16 = 300;
 pub const GONE: [u16; 2] = [72, 90];
 /// Armour of a level below this is broken: the diagram shows it red.
 pub const BROKEN: u8 = 3 << 4;
-/// How far a fighter falls out of the ring, in units.
+/// The tick after a knock-out that one who fell out of the ring is at when it lands.
+const LANDED: u16 = 54;
+/// The ground around the ring, in units; that of the sixth and the eighth arena is higher.
 const ABYSS: f32 = -6000.;
+const NEAR: [(usize, f32); 2] = [(5, -3640.), (7, -3960.)];
+/// Where a fall is seen from: metres out of the ring from the one who falls, and above its floor.
+const OUTSIDE: [f32; 2] = [8., 2.3];
+pub fn seen(from: Vec2, push: i32) -> Vec3 {
+    let at = from + facing(push) * OUTSIDE[0];
+    Vec3::new(at.x, OUTSIDE[1], at.y)
+}
+/// The arena that stands in water.
+const SEA: usize = 4;
 /// The buttons of the pad: square guards, cross kicks, circle punches, triangle grabs.
 pub const GUARD: u16 = 1 | TARGET | SHOULDERS[3];
 pub const GRAB: u16 = 2;
@@ -99,6 +115,8 @@ const SHOTS: [([i32; 2], [i16; 2], i32, i16); 3] =
 /// What part of a blow goes through what is left of the armour.
 const PLATES: [i32; 8] = [3, 3, 3, 4, 5, 6, 7, 8];
 const SHOT_RADIUS: f32 = 100.;
+/// How many steps a long combo is told: five times four, with pauses as long.
+const PRAISE: u8 = 36;
 /// DRACO's breaths, from 0x800b1338 on: the way ahead and up, the launch and the volume that hits.
 const BREATHS: [(Vec2, [i16; 2], i16); 3] = [
     (Vec2::new(0.996, -0.086), [44, 224], 0),
@@ -107,6 +125,10 @@ const BREATHS: [(Vec2, [i16; 2], i16); 3] = [
 ];
 const BREATH: [i32; 2] = [3, 20];
 const PUFF_RADIUS: f32 = 32.;
+/// What a blow or a throw is worth.
+fn points([life, balance]: [i32; 2]) -> u32 {
+    (life * 100 + balance / 8 * 10).max(0) as u32
+}
 /// A puff of a breath: it hurts once.
 #[derive(Clone, Copy)]
 struct Puff {
@@ -185,6 +207,7 @@ pub struct Fight {
     pub breaks: bool,
     /// There is water on the floor.
     pub wet: bool,
+    ground: f32,
     pub camera: crate::settings::Camera,
     health: [u8; 2],
     pub paused: bool,
@@ -374,6 +397,7 @@ impl Fight {
             armor: true,
             breaks: false,
             wet: false,
+            ground: ABYSS,
             camera: Default::default(),
             health: [100; 2],
             paused: false,
@@ -586,6 +610,18 @@ impl Fight {
             }
         }
         self.look();
+        for i in 0..self.players.len() {
+            let (foe, rules) = (&self.players[self.players[i].foe], &self.rules[self.players[i].foe]);
+            let reels = foe.reaction.is_some() || rules.get(foe.id).is_some_and(|m| m.flags() & 0x10 != 0);
+            let p = &mut self.players[i];
+            p.praise.1 = p.praise.1.saturating_sub(1);
+            if p.combo > 0 && !reels {
+                if p.combo > 2 {
+                    p.praise = (p.combo, PRAISE);
+                }
+                p.combo = 0;
+            }
+        }
         for &i in &free {
             // A throw that hurts on landing.
             if let Some(damage) = self.players[i].landed.take() {
@@ -709,6 +745,10 @@ impl Fight {
                 Event::None => {}
                 e => {
                     self.players[j].taken[i] = m.id();
+                    if e == Event::Hit {
+                        let times = u32::from(self.players[i].combo) * 3 - 2;
+                        self.add(i, points([m.life(), m.balance()]) * times);
+                    }
                     event = e;
                 }
             }
@@ -791,7 +831,6 @@ impl Fight {
         target.reaction = Some(Reaction { id, damage: life, launch });
         let combo = if theirs.flags() & 0x10 != 0 { self.players[i].combo.saturating_add(1) } else { 1 };
         self.players[i].combo = combo;
-        self.score[i] = self.score[i].saturating_add(life.max(0) as u32 * 50 * u32::from(combo));
         self.feedback = Some((i, if counter { Response::Counter } else { Response::Hit }, life, 38));
         self.impact = Some(Impact { point: at, blocked: false, heavy: down, age: 0 });
         self.heard.push(match zone {
@@ -855,32 +894,33 @@ impl Fight {
             p.out = true;
             p.push = heading(p.pos);
             p.speed = 16.;
-            p.gravity = 5242. / 65536. * 100.;
-            p.lift = p.lift.min(0.) - 16.;
+            let lift = p.lift.max(0.);
             p.reaction = None;
             if !two {
                 p.hp = -1;
             }
-            self.ring_out = two;
+            self.ring_out = two && p.hp >= 0;
             let id = if p.away { 0x43 } else { 0x42 };
             self.ring().start(i, id);
             let p = &mut self.players[i];
-            (p.lift, p.gravity) = (-16., 8.);
+            (p.lift, p.gravity) = (lift, 5242. / 65536. * 100.);
         }
     }
     fn fall(&mut self, i: usize) {
         let p = &mut self.players[i];
         p.remember();
         p.tick = p.tick.saturating_add(1);
-        if p.height > ABYSS {
+        if p.height > self.ground {
             p.pos += facing(p.push) * 16. * UNIT;
-            p.height = (p.height + p.lift).max(ABYSS);
+            p.height = (p.height + p.lift).max(self.ground);
             p.lift -= p.gravity;
-            if p.height == ABYSS {
-                let at = Vec3::new(p.pos.x, ABYSS * UNIT, p.pos.y);
-                self.effects.add(effects::BURST, at, Vec3::ZERO);
+            if p.height == self.ground {
+                let at = Vec3::new(p.pos.x, self.ground * UNIT, p.pos.y);
+                self.effects.land(at, seen(p.pos, p.push));
                 self.heard.push(effects::FELLED);
             }
+        } else {
+            p.rest = p.rest.saturating_add(1);
         }
     }
 
@@ -1107,7 +1147,7 @@ impl Fight {
         self.impact = Some(Impact { point, blocked: false, heavy: true, age: 0 });
         self.heard.push(effects::FELLED);
         self.effects.hit(point, true);
-        self.score[i] = self.score[i].saturating_add(life.max(0) as u32 * 50);
+        self.add(i, points([life, balance]));
         self.feedback = Some((i, Response::Throw, life, 38));
     }
 
@@ -1121,7 +1161,7 @@ impl Fight {
         next.goal = self.goal;
         next.armor = self.armor;
         next.breaks = self.breaks;
-        next.wet = self.wet;
+        (next.wet, next.ground) = (self.wet, self.ground);
         next.camera = self.camera;
         next.set_handicap(self.health);
         next.dummy = self.dummy;
@@ -1224,11 +1264,23 @@ impl Fight {
                 return if n == 1 { Event::Round } else { Event::None };
             }
             Phase::Result(n) => {
-                if n == POSE && self.winner().is_some() && !self.cheer() {
+                let pose = if self.ring_out { CUT + 46 } else { POSE };
+                if n == pose && self.winner().is_some() && !self.cheer() {
                     return Event::None;
                 }
-                self.phase = Phase::Result(n.saturating_add(1));
+                let fallen = self.players.iter().find(|p| p.out).filter(|_| self.players.len() == 2 && n < CUT);
+                let next = match fallen {
+                    Some(p) if p.rest >= LYING => CUT,
+                    Some(_) => (n + 1).min(CUT - 1),
+                    None => n.saturating_add(1),
+                };
+                self.phase = Phase::Result(next);
                 self.dissolve(n);
+                if n == self.end() {
+                    for i in 0..self.players.len() {
+                        self.add(i, self.bonus(i));
+                    }
+                }
                 if n >= self.end() {
                     if !self.finished() {
                         self.restart(true)
@@ -1259,12 +1311,6 @@ impl Fight {
             self.phase = Phase::Result(0);
             if let Some(i) = self.winner() {
                 self.wins[i] += 1;
-                for n in 0..self.players.len() {
-                    if self.side(n) != i {
-                        continue;
-                    }
-                    self.score[n] = self.score[n].saturating_add(1000 + u32::from(self.time / 60) * 50);
-                }
                 return Event::Finish(i);
             }
             // A draw counts for both.
@@ -1300,7 +1346,7 @@ impl Fight {
         for i in 0..self.players.len() {
             let p = &self.players[i];
             let bursts = self.gone(i, n).is_some_and(|n| n % 2 == 1 && matches!(n, 72..=88 | 106..=119 | 146..=158));
-            if bursts && (!p.out || p.height <= ABYSS) {
+            if bursts {
                 self.effects.rays(Vec3::new(p.pos.x, p.height * UNIT, p.pos.y));
             }
         }
@@ -1308,11 +1354,36 @@ impl Fight {
     /// How long the beaten one has been gone, `n` ticks after the round: the time's loser does not fall first.
     pub fn gone(&self, i: usize, n: u16) -> Option<u16> {
         let lost = self.timeout() && self.winner().is_some_and(|w| w != self.side(i));
-        if self.players[i].alive() { lost.then_some(n + GONE[0] - TIMEOUT[0]) } else { Some(n) }
+        let p = &self.players[i];
+        if p.out {
+            // It is whole until it lies at the bottom, and stays so with life left.
+            return (p.hp < 0).then_some(if p.height > self.ground {
+                0
+            } else {
+                LANDED + p.rest.min(200) * 2 + (self.ticks % 2) as u16
+            });
+        }
+        if p.alive() { lost.then_some(n + GONE[0] - TIMEOUT[0]) } else { Some(n) }
+    }
+    /// The points a winner gets for the life it has left.
+    pub fn bonus(&self, i: usize) -> u32 {
+        if self.winner() == Some(self.side(i)) { self.players[i].hp.max(0) as u32 * 100 } else { 0 }
+    }
+    fn add(&mut self, i: usize, points: u32) {
+        self.score[i] = self.score[i].saturating_add(points);
+    }
+    /// Takes the fight to an arena.
+    pub fn enter(&mut self, arena: usize) {
+        self.wet = arena == SEA;
+        self.ground = NEAR.iter().find(|n| n.0 == arena).map_or(ABYSS, |n| n.1);
     }
     /// How long the end of a round is shown.
     pub fn end(&self) -> u16 {
-        if self.winner().is_some() { OVER } else { DRAWN }
+        match self.winner() {
+            Some(_) if self.ring_out => OUT,
+            Some(_) => OVER,
+            None => DRAWN,
+        }
     }
     pub fn timeout(&self) -> bool {
         self.limit != 0 && self.time == 0 && !self.ring_out

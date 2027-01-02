@@ -48,7 +48,7 @@ impl Spark {
             CHIP => 24,
             PUFF => 8,
             BURST => 14,
-            RAY => 16,
+            RAY => 40,
             FLAME => 31,
             _ => 20,
         }
@@ -170,15 +170,31 @@ impl Effects {
             self.sparks.push(Spark { wait, ..Spark::new(kind, place, speed) });
         }
     }
+    /// Five puffs, or for one that falls a burst and a few puffs around it, late ones too.
     pub fn hit(&mut self, at: Vec3, down: bool) {
+        self.burst(at, down, 1.);
+    }
+    /// One lands out of the ring: the burst is as large as the far sprites, and nearer, so the ground does not cut it.
+    pub fn land(&mut self, at: Vec3, eye: Vec3) {
+        let near = at.lerp(eye, 0.1);
+        self.burst(near, true, near.distance(eye) / 256. / TALL);
+    }
+    fn burst(&mut self, at: Vec3, down: bool, size: f32) {
+        let chip = self.way() * 0.06;
+        self.add(CHIP, at, chip);
+        if down {
+            if self.sparks.len() < MOST {
+                self.sparks.push(Spark { wait: 2, size, ..Spark::new(BURST, at, Vec3::ZERO) });
+            }
+            for wait in [1, 7, 15] {
+                let way = self.way();
+                self.later(wait, PUFF, at + way * 1.1, way * 0.03);
+            }
+            return;
+        }
         for wait in [1, 1, 2, 2, 2] {
             let way = self.way() * (0.6 + 0.6 * self.random());
             self.later(wait, PUFF, at + way * 0.35 * f32::from(wait - 1), way * 0.11);
-        }
-        let way = self.way() * 0.06;
-        self.add(CHIP, at, way);
-        if down {
-            self.add(BURST, at, Vec3::ZERO);
         }
     }
     pub fn guard(&mut self, at: Vec3) {
@@ -208,8 +224,7 @@ impl Effects {
     pub fn rays(&mut self, at: Vec3) {
         for _ in 0..3 {
             let [x, z] = [0; 2].map(|_| (self.random() - 0.5) * 2.2);
-            let speed = Vec3::Y * (0.12 + 0.1 * self.random());
-            self.add(RAY, at + Vec3::new(x, 0.2, z), speed);
+            self.add(RAY, at + Vec3::new(x, 0.2, z), Vec3::Y * 0.34);
         }
     }
 }
