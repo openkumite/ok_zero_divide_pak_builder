@@ -81,6 +81,15 @@ static ZULU: [Gear; 4] = [
     feeler(-0.05, 0.42, [-0.6, -0.5, -0.64]),
     feeler(0.05, 0.42, [0.6, -0.5, -0.64]),
 ];
+static XTAL: [Gear; 1] = [Gear {
+    joint: 0,
+    root: [0., -0.95, -0.55],
+    way: [0., -0.6, -1.],
+    out: [0., 1., 0.],
+    links: &[(14, 0.34), (14, 0.34), (14, 0.34), (14, 0.34), (15, 0.34)],
+    hold: Hold::Swing(0.05, 1.),
+    cast: false,
+}];
 
 /// What a fighter's model wears.
 pub fn of(file: &str) -> &'static [Gear] {
@@ -91,6 +100,7 @@ pub fn of(file: &str) -> &'static [Gear] {
             "cygnus" => &CYGNUS,
             "nereid" => &NEREID,
             "zulu" => &ZULU,
+            "xtal" => &XTAL,
             _ => &[],
         },
         _ => &[],
