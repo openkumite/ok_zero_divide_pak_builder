@@ -31,6 +31,8 @@ pub mod picture {
     pub const RED: u32 = 9;
     pub const WINNER: u32 = 39;
     pub const OVER: u32 = 183;
+    pub const MARKS: u32 = 184;
+    pub const FAINT: u32 = 185;
     pub const GREEN: u32 = 40;
     pub const RUST: u32 = 41;
     pub const PLAIN: u32 = 42;
@@ -930,8 +932,10 @@ impl Canvas {
                 let text = format!("{:08}", f.score[i]);
                 let zeros = text.len() - f.score[i].checked_ilog10().map_or(0, |n| n as usize + 1).min(8);
                 let x = at(63., 64.);
-                self.small(pic::PLAIN, x, 35., &text[..zeros], 8., [255, 255, 255, 80]);
-                self.small(pic::PLAIN, x + 8. * zeros as f32, 35., &text[zeros..], 8., FULL_TINT);
+                // (what adds light shows more before the fifth arena's light sky)
+                let faint = if f.wet { 255 } else { 128 };
+                self.small(pic::FAINT, x, 34., &text[..zeros], 8., [255, 255, 255, faint]);
+                self.small(pic::PLAIN, x + 8. * zeros as f32, 34., &text[zeros..], 8., FULL_TINT);
                 let (blows, left) = p.praise;
                 if left > 0 && (left - 1) / 4 % 2 == 0 {
                     self.small(pic::GOLD, x + 2., 47., &format!("COMBO  {blows:02}"), 7., FULL_TINT);
@@ -941,9 +945,9 @@ impl Canvas {
                 let won = late && f.winner().is_none_or(|w| w == i);
                 let wins = f.wins[i] - u8::from(won);
                 for k in 0..f.goal {
-                    let src = if k < wins { 8. } else { 0. };
+                    let src = if k < wins { 0. } else { 8. };
                     self.piece(
-                        pic::BLUE,
+                        pic::MARKS,
                         [src, 8., 8., 8.],
                         [at(208. - 9. * f32::from(k), 8.), 42., 8., 8.],
                         FULL_TINT,

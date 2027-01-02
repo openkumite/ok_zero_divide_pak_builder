@@ -777,40 +777,41 @@ impl View {
         let units = (aspect * 0.75).min(1.);
         let mut scene = Scene::new([0., 0., 4000.], [0., 0., 0.], 2. * (270f32 / 4000.).atan());
         scene.clip = [3000., 5000.];
-        scene.ambient = [0.82, 0.85, 0.89];
-        scene.lights[0] = Light { toward: [0.34, 0.75, 0.56], color: [0.45, 0.43, 0.42] };
-        scene.lights[1] = Light { toward: [-0.87, 0.28, -0.4], color: [0.29, 0.36, 0.48] };
+        scene.ambient = [0.6; 3];
+        scene.lights[0].color = [0.; 3];
+        scene.lights[1] = Light { toward: [-0.4, 0.6, 0.69], color: [1.; 3] };
         for (i, pick) in picks.into_iter().enumerate().take(if duel { 2 } else { 1 }) {
             let window = [28. + 280. * i as f32, 40., 176., 115.];
             self.back(&mut scene, i as u32, "select_05_pal02", window, [0., 0., 0.5, 0.5], [1.; 4], units * 2.25)?;
             let tick = ticks[i];
             let dir = if i == 0 { 1. } else { -1. };
-            let angle = if locked[i] { 0. } else { dir * (0.45 + tick as f32 * 0.021) };
-            let anchor = Vec3::new(-197. * dir, 50., 0.);
+            let angle = if locked[i] { 0. } else { (tick as f32).to_radians() };
             let model = if pick.id < crate::STANDARD {
                 let m = self.load(i + 1, data.portrait(pick.id)?)?;
-                // Each bust has a different origin relative to its shoulders.
-                let (center, scale) = [
-                    (-0.55, 82.),
-                    (0.64, 46.),
-                    (-0.73, 70.),
-                    (-0.57, 69.),
-                    (0.18, 69.),
-                    (0.65, 69.),
-                    (0.15, 62.),
-                    (0.44, 74.),
+                // How high each is and how large (measured in the running game, as the camera before it).
+                let (up, scale) = [
+                    (-0.17, 130.),
+                    (-0.55, 124.),
+                    (-0.05, 96.),
+                    (-0.1, 106.),
+                    (-0.75, 95.),
+                    (-0.58, 110.),
+                    (-1.16, 93.),
+                    (-0.62, 61.),
                 ][pick.id];
-                let mat = Mat4::from_scale(Vec3::splat(units))
-                    * Mat4::from_translation(anchor)
-                    * Mat4::from_rotation_y(angle)
-                    * Mat4::from_scale(Vec3::splat(scale))
-                    * Mat4::from_translation(Vec3::new(0., -center, 0.));
+                let anchor = Vec3::new(-197. * dir, 56., 0.) * units;
+                let mat = Mat4::from_translation(anchor)
+                    * Mat4::from_scale(Vec3::new(1., 1.07, 1.) * units * scale)
+                    * Mat4::from_translation(Vec3::Y * up)
+                    * Mat4::from_rotation_x(-0.1)
+                    * Mat4::from_rotation_y(angle);
                 m.pose(mat, None, 0.)?;
+                m.near(anchor, 10. * scale * units)?;
                 m
             } else {
                 let m = self.load(i + 1, &data.model(pick).file)?;
                 let mat = Mat4::from_scale(Vec3::splat(units))
-                    * Mat4::from_translation(anchor - Vec3::Y * 110.)
+                    * Mat4::from_translation(Vec3::new(-197. * dir, -60., 0.))
                     * Mat4::from_rotation_y(angle)
                     * Mat4::from_scale(Vec3::splat(215. / m.standing_height));
                 m.tick = tick;

@@ -69,7 +69,8 @@ Rolling moves around the action. Player looks over the first fighter’s shoulde
 
 OpenKumite pad buttons 1 through 4 correspond to U, I, J and K on a solo keyboard.
 In Versus, P1 uses WASD with F, G, V and B. P2 uses the arrows with semicolon, quote,
-period and slash. The buttons are those of the PlayStation pad: 1 is square, 2 triangle, 3 cross
+period and slash. Hold all four shoulder buttons and down while choosing Versus, as in the
+original, to watch the computer play both. The buttons are those of the PlayStation pad: 1 is square, 2 triangle, 3 cross
 and 4 circle. The disc leaves triangle free; here it throws. **Option → Key Setting → 3 Button**
 turns that off.
 

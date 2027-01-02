@@ -876,6 +876,19 @@ impl Model {
         }
         Ok(())
     }
+    /// As one camera for it alone would see it, so far before its middle.
+    pub fn near(&mut self, middle: Vec3, far: f32) -> Result<()> {
+        for p in &self.parts {
+            let mut points = p.posed.clone();
+            for v in &mut points {
+                let from = Vec3::from(v.pos) - middle;
+                let size = far / (far - from.z).max(far * 0.1);
+                v.pos = (middle + from * Vec3::new(size, size, 1.)).into();
+            }
+            ensure!(scene::mesh_move(p.mesh, &points), "Cannot move {}", self.file);
+        }
+        Ok(())
+    }
     /// Keeps the backdrop as far as it is from where the fight is usually seen, and leaves out what shows its back.
     pub fn follow(&mut self, eye: Vec3) -> Result<()> {
         // Two arenas' hang lower than their models say.
