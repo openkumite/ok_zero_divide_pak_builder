@@ -111,6 +111,7 @@ fn verify(file: &Path, music: bool) -> Result<()> {
     for file in [
         "images/bolts.png",
         "images/effects.png",
+        "images/flag.png",
         "images/map_frames.png",
         "images/map_sky.png",
         "images/units.png",

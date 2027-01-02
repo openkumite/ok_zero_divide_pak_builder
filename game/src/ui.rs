@@ -528,11 +528,12 @@ impl Canvas {
         }
         match f.phase {
             Phase::Ready(t) if t > fight::SET => self.rect(self.screen(), [0, 0, 0, 255]),
+            Phase::Ready(t) if t > fight::SET - 4 => {}
             Phase::Ready(t) if t > fight::SET - 54 => {
                 self.piece(pic::SET, [0., 64., 256., 64.], [128., 80., 256., 64.], FULL_TINT);
             }
             Phase::Ready(t) if t <= fight::GO => {
-                let size = (f32::from(fight::GO + 1 - t) / 21.).min(1.);
+                let size = (f32::from(fight::GO + 1 - t) / 19.).min(1.);
                 let at = [256. - 128. * size, 112. - 32. * size, 256. * size, 64. * size];
                 self.piece(pic::SET, [0., 128., 256., 64.], at, FULL_TINT);
             }
@@ -547,8 +548,8 @@ impl Canvas {
                 } else {
                     (pic::KO, 192.)
                 };
-                if n < 138 {
-                    let slide = (1. - f32::from(n) / 12.).max(0.) * 384.;
+                if n < 118 {
+                    let slide = 374. * 0.75f32.powi(i32::from(n / 2));
                     self.piece(page, [0., row, 256., 64.], [128. + slide, 80., 256., 64.], FULL_TINT);
                     if let Some(time) = f.record {
                         let font = [pic::WIDE, pic::WIDE_GOLD, pic::WIDE_RED, pic::WIDE_GREEN][usize::from(n / 20 % 4)];
@@ -899,7 +900,7 @@ fn height(rules: &Rules, id: u16) -> String {
 
 /// The time left.
 fn timer(f: &Fight) -> String {
-    if f.mode == Mode::Practice || f.limit == 0 { "--".into() } else { format!("{:02}", f.time.div_ceil(60)) }
+    if f.mode == Mode::Practice || f.limit == 0 { "--".into() } else { format!("{:02}", f.time / 60) }
 }
 /// Ticks as seconds and their hundredths.
 fn seconds(ticks: u32) -> String {

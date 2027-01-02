@@ -15,13 +15,20 @@ use std::{collections::VecDeque, sync::Arc};
 pub mod guest;
 
 pub const CLOCK: u16 = 60 * 60;
-/// A dark second, GET SET, then GO.
-pub const READY: u16 = SET + 60;
-pub const SET: u16 = 80 + GO;
-pub const GO: u16 = 38;
-/// The ticks from the end of a round to the word over the winner, and to the next round.
+/// The ticks left of a round's opening when it is still dark, from the first picture and from GO on.
+pub const READY: u16 = SET + 13;
+pub const SET: u16 = 146 + GO;
+pub const GO: u16 = 30;
+/// The ticks from the end of a round to the winner's pose, to the word over it, and to the next round.
+pub const POSE: u16 = 150;
 pub const WINNER: u16 = 290;
-pub const OVER: u16 = 345;
+pub const OVER: u16 = 348;
+/// How high the water stands on the fifth ring.
+const WATER: f32 = 0.37;
+/// The pose of the winner.
+pub const PROUD: u16 = 0xd9;
+/// The longest wait for the end of the winner's last move.
+const PATIENCE: u16 = 300;
 /// When the beaten one starts to dissolve, and for how long.
 pub const GONE: [u16; 2] = [72, 90];
 /// Armour of a level below this is broken: the diagram shows it red.
@@ -167,6 +174,8 @@ pub struct Fight {
     pub record: Option<u32>,
     /// What the announcer says in this tick.
     pub said: Option<u8>,
+    /// How long the winner's last move has been waited for.
+    late: u16,
     pub armor: bool,
     /// Broken units come off.
     pub breaks: bool,
@@ -336,9 +345,8 @@ impl Fight {
         Ok(Self::with(mode, ids, teams, rules, throws))
     }
     fn with(mode: Mode, ids: &[usize], teams: bool, rules: Vec<Arc<Rules>>, throws: Vec<Vec<Arc<Vec<Throw>>>>) -> Self {
-        // The disc starts two 640 units apart.
         let places: &[[f32; 2]] = match ids.len() {
-            2 => &[[-320., 0.], [320., 0.]],
+            2 => &[[-384., 0.], [384., 0.]],
             3 => &[[-560., 320.], [560., 320.], [0., -640.]],
             _ => &[[-520., 420.], [520., 420.], [-520., -420.], [520., -420.]],
         };
@@ -377,6 +385,7 @@ impl Fight {
             clock: 0,
             record: None,
             said: None,
+            late: 0,
             feedback: None,
             round: 1,
             ticks: 0,
@@ -624,9 +633,10 @@ impl Fight {
             let Some(body) = self.body(i) else { continue };
             if splash {
                 // Where something of them is in the water.
-                let low: Vec<_> = body.volumes.iter().filter(|v| v.1.y * UNIT < 0.3).map(|v| v.1 * UNIT).collect();
+                let low: Vec<_> =
+                    body.volumes.iter().filter(|v| v.1.y * UNIT < WATER + 0.2).map(|v| v.1 * UNIT).collect();
                 if let Some(at) = low.get(turn / 4 % low.len().max(1)) {
-                    self.effects.add(effects::FOAM, Vec3::new(at.x, 0.05, at.z), Vec3::ZERO);
+                    self.effects.add(effects::FOAM, Vec3::new(at.x, WATER, at.z), Vec3::ZERO);
                 }
             }
             let loose: Vec<_> = (0..body.volumes.len()).filter(|&n| turn.is_multiple_of(4) && broken(n)).collect();
@@ -1172,11 +1182,11 @@ impl Fight {
         self.ticks = self.ticks.wrapping_add(1);
         self.heard.clear();
         self.said = match self.phase {
-            Phase::Ready(READY) => Some(0),
-            Phase::Ready(SET) => Some(1),
-            Phase::Ready(GO) => Some(2),
+            Phase::Ready(SET) => Some(0),
+            Phase::Ready(n) if n + 60 == SET => Some(1),
+            Phase::Ready(n) if n + 140 == SET => Some(2),
             Phase::Result(0) if self.time != 0 || self.limit == 0 => Some(3),
-            Phase::Result(150) if self.winner().is_some() && !self.lost() => Some(12),
+            Phase::Result(140) if self.winner().is_some() && !self.lost() => Some(12),
             _ => None,
         };
         if let Some(h) = &mut self.impact {
@@ -1208,6 +1218,9 @@ impl Fight {
                 return if n == 1 { Event::Round } else { Event::None };
             }
             Phase::Result(n) => {
+                if n == POSE && !self.cheer() {
+                    return Event::None;
+                }
                 self.phase = Phase::Result(n.saturating_add(1));
                 self.dissolve(n);
                 if n >= OVER {
@@ -1255,6 +1268,22 @@ impl Fight {
     pub fn lost(&self) -> bool {
         self.mode == Mode::Arcade && self.wins[1] == self.goal
     }
+    /// The winners take their pose, once their last moves are over.
+    fn cheer(&mut self) -> bool {
+        let won: Vec<_> = self.live().into_iter().enumerate().filter_map(|(i, l)| l.then_some(i)).collect();
+        let free = |&i: &usize| {
+            let p = &self.players[i];
+            p.grounded() && p.ledge.is_none() && self.rules[i].get(p.id).is_some_and(|m| m.kind() & 1 != 0)
+        };
+        self.late += 1;
+        if self.late < PATIENCE && !won.iter().all(free) {
+            return false;
+        }
+        for i in won {
+            self.ring().start(i, PROUD);
+        }
+        true
+    }
     /// The beaten one goes up in two waves of light.
     fn dissolve(&mut self, n: u16) {
         if n.is_multiple_of(2) || !(matches!(n, 72..=100 | 132..=165)) {
@@ -1285,7 +1314,9 @@ impl Fight {
     }
     /// What fighter `i` holds in this step, left and right as on the screen.
     fn pad(&mut self, i: usize, held: u16) -> u16 {
-        if !self.playing() {
+        // The winner may go on until the pose.
+        let after = matches!(self.phase, Phase::Result(n) if n < POSE) && self.players[i].alive();
+        if !self.playing() && !after {
             return 0;
         }
         let computer = match self.mode {
@@ -1295,7 +1326,7 @@ impl Fight {
             Mode::Versus | Mode::Practice => false,
         };
         if computer {
-            if !self.players[i].alive() {
+            if !self.players[i].alive() || after {
                 return 0;
             }
             let mut cpu = std::mem::take(&mut self.cpu[i]);
