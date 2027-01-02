@@ -352,11 +352,22 @@ impl View {
         let mut s = Scene::new(eye.into(), aim.into(), 0.64);
         s.background = self.slots[0].as_ref().map(|m| m.sky);
         s.tick = tick;
-        // (a hue of it would colour the arena too, whose light is its own)
-        s.ambient = [0.77; 3];
-        let dir = [0.32, 0.84, 0.43];
-        s.lights[0] = Light { toward: dir, color: [0.51, 0.46, 0.41] };
-        s.lights[1] = Light { toward: [-0.6, 0.45, -0.65], color: [0.24, 0.31, 0.48] };
+        // What is in the shade and what the light adds (measured in the running game, where not: as most arenas).
+        // (a hue in the shade would colour the arena too, whose light is its own)
+        let arena = self.slots[0].as_ref().and_then(|m| m.file.split(['_', '.']).nth(1)?.parse().ok());
+        let (shade, light) = match arena.unwrap_or(0) {
+            2 => (0.63, [0.92; 3]),
+            4 => (0.5, [0.6, 0.61, 0.76]),
+            5 => (0.73, [0.93, 1.3, 1.26]),
+            6 => (0.66, [0.8; 3]),
+            7 => (0.65, [0.96; 3]),
+            10 => (0.71, [0.73, 0.86, 0.85]),
+            _ => (0.65, [0.9; 3]),
+        };
+        s.ambient = [shade; 3];
+        s.lights[0].color = [0.; 3];
+        // (not the first: that one casts shadows of its own)
+        s.lights[1] = Light { toward: [-0.44, 0.87, 0.23], color: light };
         if self.night.is_some_and(|n| n > 1.) {
             // Lit by the lamps in the floor.
             s.ambient = [0.18; 3];
@@ -398,6 +409,7 @@ impl View {
             let m = self.load(i + 1, &data.model(picks[i]).file)?;
             m.lean = Vec2::new(0., LEAN[arena]);
             m.tick = shot.ticks;
+            m.run(shot.ticks)?;
             m.cast = if arena == fight::GRID { [0., 0.753, 0.125, 1.] } else { [0., 0., 0., 1.] };
             m.arm(&data.bare(picks[i]).file, i as u32 + 1, &f.rules[i].joints)?;
             let mut look = Look::WHOLE;
@@ -802,6 +814,7 @@ impl View {
                     * Mat4::from_rotation_y(angle)
                     * Mat4::from_scale(Vec3::splat(215. / m.standing_height));
                 m.tick = tick;
+                m.run(tick)?;
                 m.pose(mat, Some(0), (tick as f32 / 60.) % m.bones.clips[0].seconds.max(0.01))?;
                 m
             };
@@ -1073,6 +1086,7 @@ impl View {
             distance *= scale;
             offset *= scale;
             ensure!(model.bones.clips.len() == def.clips, "Wrong motion count");
+            model.run(clock)?;
             let c = model.bones.clips.get(clip).context("Missing clip")?;
             slot = c.slot;
             model.tick = clock;

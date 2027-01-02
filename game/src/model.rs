@@ -112,7 +112,7 @@ pub struct Mood {
     pub floor: Vec3,
     pub cloud: f32,
 }
-/// The blade's light stays behind it for some steps, each time weaker.
+/// The light of the blade's outside stays behind it for some steps, each time weaker.
 struct Ghost {
     part: usize,
     meshes: Vec<u32>,
@@ -121,7 +121,7 @@ struct Ghost {
 }
 /// The light comes from above and a little from where the fight is seen.
 const LIGHT: Vec3 = Vec3::new(0., 0.9, 0.436);
-const FADE: [f32; 5] = [0.6, 0.46, 0.32, 0.2, 0.1];
+const FADE: [f32; 4] = [0.81, 0.61, 0.42, 0.22];
 
 struct Part {
     layer: Layer,
@@ -311,6 +311,18 @@ fn door_at(picture: &image::RgbaImage, step: usize) -> image::RgbaImage {
     }
     im
 }
+/// The colours that run through XTAL's brain, and its picture's specks in the order they follow each other.
+const RING: [[u8; 3]; 6] = [[232, 32, 12], [148, 94, 12], [94, 142, 0], [47, 255, 85], [94, 142, 0], [148, 94, 12]];
+const SPECKS: [[u8; 3]; 6] = [[255, 255, 0], [255, 123, 0], [255, 0, 0], [255, 0, 255], [0, 0, 255], [0, 255, 0]];
+fn brain_at(picture: &image::RgbaImage, step: usize) -> image::RgbaImage {
+    let mut im = picture.clone();
+    for p in im.pixels_mut() {
+        if let Some(n) = SPECKS.iter().position(|c| p.0[..3] == *c) {
+            p.0[..3].copy_from_slice(&RING[(step + 6 - n) % 6]);
+        }
+    }
+    im
+}
 fn running(file: &str, name: &str, material: u32, picture: &image::RgbaImage) -> Option<Running> {
     let (order, color, pace) = if file.ends_with("arena_04.glb") && name.ends_with("clut79c0") {
         (&WIRES[..], [176, 84, 24], 6)
@@ -319,6 +331,8 @@ fn running(file: &str, name: &str, material: u32, picture: &image::RgbaImage) ->
     } else if file.ends_with("arena_03.glb") && name.ends_with("clut7a41") {
         // Of its steps only the number counts: `door_at` has the colours.
         (&[[0; 3]; 8][..], [0; 3], 6)
+    } else if file.ends_with("xtal_1.glb") && name.ends_with("clut7800") {
+        (&RING[..], [0; 3], 8)
     } else if file.ends_with("arena_01.glb") && name.ends_with("clut7980") {
         return Some(Running {
             material,
@@ -678,9 +692,9 @@ impl Model {
                 let top = png.get_pixel(0, 0);
                 model.sky = if top[3] == 255 { [top[0], top[1], top[2]] } else { [0; 3] };
             }
+            let found = users.iter().find_map(|m| running(&model.file, m.name()?, id, &png));
+            model.running.extend(found);
             if !actor {
-                let found = users.iter().find_map(|m| running(&model.file, m.name()?, id, &png));
-                model.running.extend(found);
                 let skies = match &model.file {
                     f if f.ends_with("arena_01.glb") => 0..2,
                     f if f.ends_with("arena_03.glb") => 2..6,
@@ -709,11 +723,14 @@ impl Model {
         }
         for Piece { node, picture, clear, unlit, single, name, mut points, indices, joints, morphs } in all {
             let cast = layer != Layer::Gear || links[node].1;
-            // What a fighter has without light and seen through: a blade is light itself, feathers and flames are not.
-            let glow = actor && clear && unlit;
-            let blade = glow && model.file.contains("cygnus");
-            if blade {
-                points.iter_mut().for_each(|v| v.material = [1., 1., 1., 0.5]);
+            // What a fighter has seen through: CYGNUS's blade and crest are light itself, a quarter of their colour
+            // a side (and both sides show here), feathers, flames and visors are not.
+            let glow = actor && clear;
+            let light = glow && model.file.contains("cygnus");
+            let blade = light && unlit;
+            if light {
+                let lit = if unlit { 0.25 } else { 0.32 };
+                points.iter_mut().for_each(|v| v.material = [1., 1., 1., lit]);
             } else if glow {
                 points.iter_mut().for_each(|v| (v.color[3], v.material) = (0.5, [1.; 4]));
             }
@@ -741,7 +758,7 @@ impl Model {
                 ensure!(model.parts.len() < 120, "Too many primitives");
                 let id = base + model.parts.len() as u32;
                 let surface = match (actor, glass) {
-                    (true, _) if blade => Surface::Additive,
+                    (true, _) if light => Surface::Additive,
                     (true, _) if glow => Surface::Translucent,
                     (true, _) => Surface::Actor,
                     (_, true) => Surface::Translucent,
@@ -761,7 +778,8 @@ impl Model {
                     }
                     model.ghost = Some(Ghost { part: model.parts.len(), meshes, past: vec![], step: 0 });
                 }
-                if actor && !glow && cast {
+                let cast = cast && !*glass && !(glow && unlit);
+                if actor && cast {
                     let (_, all, shape) = model.dark.get_or_insert((base + 126, vec![], vec![]));
                     all.extend(indices.iter().map(|i| i + shape.len() as u32));
                     shape.extend(points.iter().map(|v| Vertex { color: [0., 0., 0., 1.], material: [0.; 4], ..*v }));
@@ -773,7 +791,7 @@ impl Model {
                     single,
                     seen: matches!(layer, Layer::Whole | Layer::Gear),
                     clear: *glass || glow,
-                    cast: !*glass && !glow && cast,
+                    cast,
                     mesh: id,
                     node,
                     posed: points.clone(),
@@ -813,7 +831,8 @@ impl Model {
         }
         for ((id, past), fade) in g.meshes.iter().zip(g.past.iter().skip(1)).zip(FADE) {
             let mut points = past.clone();
-            points.iter_mut().for_each(|v| v.material[3] *= fade);
+            // (the picture's right end is the inside)
+            points.iter_mut().for_each(|v| v.material[3] *= if v.uv[0] > 0.72 { 0. } else { fade });
             ensure!(scene::mesh_move(*id, &points), "Cannot pose {}", self.file);
         }
         Ok(())
@@ -970,15 +989,22 @@ impl Model {
             if std::mem::replace(&mut r.lit, lit) == lit {
                 continue;
             }
-            let door = r.order.len() == DIM.len();
-            let mut im = if door { door_at(&r.picture, lit) } else { r.picture.clone() };
-            for p in im.pixels_mut().filter(|_| !door).filter(|p| p[3] != 0) {
-                *p = image::Rgba(if p.0[..3] == r.order[lit] {
-                    [r.color[0], r.color[1], r.color[2], 255]
-                } else {
-                    [0; 4]
-                });
-            }
+            // The doors and the brain change their colours, of the rest one lamp is lit.
+            let im = match r.order.len() {
+                8 => door_at(&r.picture, lit),
+                6 => brain_at(&r.picture, lit),
+                _ => {
+                    let mut im = r.picture.clone();
+                    for p in im.pixels_mut().filter(|p| p[3] != 0) {
+                        *p = image::Rgba(if p.0[..3] == r.order[lit] {
+                            [r.color[0], r.color[1], r.color[2], 255]
+                        } else {
+                            [0; 4]
+                        });
+                    }
+                    im
+                }
+            };
             ensure!(scene::material(r.material, im.dimensions().into(), Filter::Sharp, &im), "Texture rejected");
             for (id, surface, points, indices) in &r.meshes {
                 ensure!(scene::mesh(*id, r.material, *surface, true, points, indices), "Mesh rejected");
@@ -1091,5 +1117,24 @@ impl Model {
             ensure!(scene::mesh_move(*id, shape), "Cannot pose a shadow");
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_brains_colours_run_and_come_back() {
+        let picture = image::RgbaImage::from_fn(7, 1, |x, _| {
+            let [r, g, b] = SPECKS.get(x as usize).copied().unwrap_or([9; 3]);
+            image::Rgba([r, g, b, 255])
+        });
+        let colour = |step, x| brain_at(&picture, step).get_pixel(x, 0).0;
+        for step in 0..6 {
+            assert_eq!(colour(step + 1, 1), colour(step, 0), "each speck takes the colour of the one before it");
+            assert_eq!(colour(step, 6), [9, 9, 9, 255], "the rest stays");
+        }
+        assert_eq!(brain_at(&picture, 0), brain_at(&picture, 6));
     }
 }
