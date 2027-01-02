@@ -314,11 +314,76 @@ impl Canvas {
             }
         }
         self.font(pic::RUST, 16., 213., &format!("BEST TIME {}", seconds(g.saved.time)), FULL_TINT);
-        self.small(pic::PLAIN, 196., 220., "@:ENTER  [:EXIT", 8., FULL_TINT);
+        self.small(pic::PLAIN, 196., 220., "@:ENTER  [:EXIT", 7., FULL_TINT);
         self.font(pic::GREEN, 388., 196., &format!("SAVE COUNT {:03}", g.saved.count % 1000), FULL_TINT);
         let t = g.saved.played;
         let text = format!("PLAY TIME {:03}:{:02}'{:02}", t / 3600 % 1000, t / 60 % 60, t % 60);
         self.font(pic::GREEN, 348., 213., &text, FULL_TINT);
+    }
+    /// A small box with a no and a yes.
+    fn doubt(&mut self, [x, y]: [f32; 2], answer: usize) {
+        self.fill([x, y, 65., 41.], [206, 206, 206, 255]);
+        self.fill([x + 1., y + 1., 63., 39.], [0, 0, 0, 255]);
+        for (i, text) in ["NO", "YES"].into_iter().enumerate() {
+            let tint = if i == answer { FULL_TINT } else { [112, 112, 112, 255] };
+            self.big(pic::WIDE, x + 9., y + 4. + 18. * i as f32, text, tint);
+        }
+    }
+    /// The kept rounds and what can be done with them.
+    fn reels(&mut self, s: &crate::reel::Shelf) {
+        self.heading(4, 0., "");
+        for (i, (name, y)) in crate::reel::ROWS.into_iter().enumerate() {
+            let tint = if s.row == i && s.at.is_none() { FULL_TINT } else { DIM };
+            let value = match i {
+                3 => crate::reel::VIEWS[s.view],
+                4 => ["OFF", "ON"][usize::from(s.keep)],
+                _ => "",
+            };
+            self.font(pic::BLUE, 64., y, &format!("{name} {value}"), tint);
+        }
+        if s.reels.is_empty() {
+            self.small(pic::PLAIN, 342., 48., "NO REPLAY DATA", 7., FULL_TINT);
+        }
+        for (i, r) in s.reels.iter().enumerate() {
+            let y = 48. + 11. * i as f32;
+            let at = s.at == Some(i);
+            if at {
+                self.fill([252., y - 2., 225., 12.], LINE);
+                self.fill([253., y - 1., 223., 10.], [0, 0, 0, 255]);
+            }
+            let (font, tint) = match (s.marks[i], at) {
+                (true, true) => (pic::BLUE, FULL_TINT),
+                (true, false) => (pic::BLUE, [140, 140, 140, 255]),
+                (false, true) => (pic::PLAIN, FULL_TINT),
+                (false, false) => (pic::PLAIN, DIM),
+            };
+            let [a, b] = r.picks.map(|p| NAMES[p.id]);
+            let key = if r.locked { "\\" } else { "" };
+            let text = format!("{key:<2}#{i:02} {a:<7}VS {b:<7}STAGE {:02}", r.arena);
+            self.small(font, 256., y, &text, 7., tint);
+        }
+        self.small(pic::PLAIN, 132., 220., "@:ENTER  [:EXIT  ^:REPLAY START", 7., FULL_TINT);
+        if let Some(answer) = s.ask {
+            let (name, y) = crate::reel::ROWS[s.row];
+            let y = (y - 22.).min(166.);
+            self.small(pic::BLUE, 165., y, name, 7., FULL_TINT);
+            self.doubt([164., y + 10.], answer);
+        }
+    }
+    /// What lies over a round that is watched.
+    fn show(&mut self, show: &crate::reel::Show, f: &Fight, blink: bool) {
+        if show.alone {
+            if blink {
+                self.big(pic::WIDE, 208., 56., "REPLAY", FULL_TINT);
+            }
+            return;
+        }
+        let text = format!("REPLAY #{:02} {:02}/{:02}", show.reels[show.n].0, show.n + 1, show.reels.len());
+        self.fill([12., 214., 376., 12.], [0, 0, 0, 255]);
+        self.small(pic::GREEN, 16., 216., &format!("{text}  @:SKIP [:EXIT $:SLOW ^:PAUSE"), 8., FULL_TINT);
+        if f.mode != Mode::Versus {
+            self.small(pic::GREEN, 468., 65., "COM", 8., FULL_TINT);
+        }
     }
     /// A page of the records under its heading, the sheet's `row`th.
     fn heading(&mut self, row: usize, x: f32, under: &str) {
@@ -675,6 +740,9 @@ impl Canvas {
             self.letters(480., 90., &timer(f), [33., 33.], true, WHITE);
         } else {
             self.bars(g, f);
+            if let Some(show) = &g.show {
+                self.show(show, f, g.blink());
+            }
         }
         self.y = margin;
         if f.paused {
@@ -725,7 +793,8 @@ impl Canvas {
                         self.big(pic::WIDE_GOLD, 216., 178., &seconds(time), FULL_TINT);
                     }
                 }
-                if (if f.ring_out { fight::CUT } else { fight::WINNER }..f.end()).contains(&n)
+                let from = if f.ring_out { fight::CUT } else { fight::WINNER };
+                if ((from..f.end()).contains(&n) || g.saving.is_some())
                     && f.winner().is_some()
                     && f.last_words().is_none()
                 {
@@ -733,6 +802,10 @@ impl Canvas {
                 }
                 if g.asks() {
                     self.menu(g.over_items(), g.pause_choice);
+                }
+                if let Some(answer) = g.saving {
+                    self.big(pic::WIDE_GREEN, 160., 80., "REPLAY SAVE?", FULL_TINT);
+                    self.doubt([224., 100.], answer);
                 }
                 if n >= 45
                     && many
@@ -1104,6 +1177,7 @@ pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>, wir
         Page::Title => s.title(g),
         Page::Options => s.options(g),
         Page::Names => s.names(g),
+        Page::Reels => s.reels(&g.shelf),
         Page::Record(page) if g.shown == 2 => s.units(g, page),
         Page::Record(page) => s.ranking(g, page),
         Page::Duel => s.select(g, 0),

@@ -9,6 +9,7 @@ mod names;
 mod party;
 mod player;
 mod records;
+mod reel;
 pub mod rules;
 mod settings;
 mod ui;
@@ -27,7 +28,7 @@ pub const COUNT: usize = NAMES.len();
 pub const STAGES: usize = 10;
 const FRONT: [&str; 3] = ["1PLAYER", "VS PLAY", "OPTION"];
 /// What the disc did not have, or hid.
-const EXTRAS: [&str; 4] = ["MULTI", "CPU", "TRAIN", "MOTION"];
+const EXTRAS: [&str; 5] = ["MULTI", "CPU", "TRAIN", "MOTION", "ALL"];
 /// The boxes' choices in a match.
 const PAUSE: [&str; 3] = ["EXIT", "UNIT CHANGE", "RESET"];
 const OVER: [&str; 3] = ["CONTINUE", "UNIT CHANGE", "RESET"];
@@ -160,7 +161,7 @@ impl Catalog {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, Deserialize)]
 struct Pick {
     id: usize,
     costume: usize,
@@ -183,6 +184,8 @@ enum Page {
     Names,
     /// The ranking or the unit records that the options' row names, and its page.
     Record(usize),
+    /// The kept rounds.
+    Reels,
 }
 
 struct Divide {
@@ -215,6 +218,17 @@ struct Divide {
     /// The unit whose record is read.
     unit: usize,
     names: names::Names,
+    shelf: reel::Shelf,
+    /// The round that is fought, and the last one that ended.
+    reel: Option<reel::Reel>,
+    last: Option<reel::Reel>,
+    /// What is being watched.
+    show: Option<reel::Show>,
+    /// The answer to whether to keep the round, no or yes.
+    saving: Option<usize>,
+    /// The camera of the title's own fights, and whether the last round was shown before them.
+    cuts: reel::Cuts,
+    reshown: bool,
     saved: records::Saved,
     sounds: effects::Sounds,
     units: image::RgbaImage,
@@ -394,6 +408,13 @@ impl Divide {
             shown: 0,
             unit: 0,
             names: Default::default(),
+            shelf: reel::Shelf::load(),
+            reel: None,
+            last: None,
+            show: None,
+            saving: None,
+            cuts: reel::Cuts::new(1),
+            reshown: false,
             saved: records::Saved::load(),
             sounds: effects::Sounds::load()?,
             units: png(&read("images/units.png")?)?,
@@ -415,7 +436,7 @@ impl Divide {
         // The disc's table of which of its tracks an arena has.
         const ARENAS: [usize; 10] = [5, 6, 16, 7, 9, 8, 10, 17, 18, 11];
         let n = match self.page {
-            Page::Title | Page::Options | Page::Record(_) => None,
+            Page::Title | Page::Options | Page::Record(_) | Page::Reels => None,
             // It starts a moment after the first picture.
             Page::Battle if self.game.as_ref().is_some_and(|g| g.round == 1 && g.ticks < 23) => None,
             Page::Battle if let Some(speech) = self.game.as_ref().and_then(speech) => speech,
@@ -457,6 +478,7 @@ impl Divide {
         self.pause_choice = 0;
         self.chosen = 0;
         self.entered = 0;
+        (self.show, self.reel, self.saving) = (None, None, None);
         if !matches!(page, Page::Battle | Page::Briefing) {
             self.game = None;
             self.locked = [false; 2];
@@ -551,6 +573,8 @@ impl Divide {
         let Some(g) = &self.game else { return false };
         let over = matches!(g.phase, Phase::Result(n) if n >= g.end()) && g.finished();
         over && g.replay.is_none()
+            && self.show.is_none()
+            && self.saving.is_none()
             && !matches!(g.mode, Mode::Demo | Mode::Party)
             && (g.mode != Mode::Arcade || g.lost())
     }
@@ -648,7 +672,58 @@ impl Divide {
             _ => {}
         }
     }
+    fn screen(&mut self, show: reel::Show) {
+        let game = match show.fight() {
+            Ok(game) => game,
+            Err(e) => {
+                sdk::exit(&format!("Zero Divide: {e:#}"));
+                return;
+            }
+        };
+        (self.picks, self.arena) = (show.reel().picks, show.reel().arena);
+        self.go(Page::Battle);
+        (self.game, self.show) = (Some(game), Some(show));
+    }
+    fn watch(&mut self, mut show: reel::Show, input: &Input) {
+        let Some(g) = &mut self.game else { return };
+        match show.tick(input, g.phase == Phase::Play) {
+            reel::Scene::Still => {}
+            reel::Scene::Tick(pads) => {
+                g.tick(&Input { pads: [pads[0], pads[1], 0, 0], ..Input::default() });
+                g.heard.iter().for_each(|&n| self.sounds.play(n));
+                g.said.into_iter().for_each(say);
+            }
+            reel::Scene::Begin => return self.screen(show),
+            reel::Scene::End => return self.go(if show.alone { Page::Title } else { Page::Reels }),
+        }
+        g.angle = show.angle();
+        self.show = Some(show);
+    }
     fn battle(&mut self, input: &Input) {
+        if let Some(show) = self.show.take() {
+            return self.watch(show, input);
+        }
+        if let Some(answer) = self.saving {
+            match input.keys.first().map(|k| k.1) {
+                Some(Key::Up | Key::Down) => {
+                    self.saving = Some(answer ^ 1);
+                    play(MOVE);
+                }
+                Some(Key::Start | Key::Back | Key::Button(_)) => {
+                    play(CONFIRM);
+                    self.saving = None;
+                    if let Some(last) = self.last.clone().filter(|_| answer == 1) {
+                        self.shelf.put(last);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(g) = &mut self.game {
+                g.hold = self.saving.is_some();
+                g.tick(&Input { blurred: false, keys: vec![], ..input.clone() });
+            }
+            return;
+        }
         let Some(g) = &mut self.game else { return };
         if g.paused
             && let Some(&(_, key)) = input.keys.first()
@@ -688,7 +763,30 @@ impl Divide {
         if matches!(g.phase, Phase::Ready(_)) {
             self.round_start = g.clock;
         }
+        if g.ticks == 0 && matches!(g.mode, Mode::Arcade | Mode::Solo | Mode::Versus) {
+            self.reel = Some(reel::Reel::new(g, self.picks, self.arena));
+        }
+        let ticks = g.ticks;
         let event = g.tick(&mapped);
+        if let Some(reel) = &mut self.reel
+            && g.ticks == ticks + 1
+        {
+            reel.add([mapped.pads[0], mapped.pads[1]]);
+        }
+        if matches!(g.phase, Phase::Result(n) if n >= g.end())
+            && let Some(reel) = self.reel.take()
+        {
+            self.last = Some(reel);
+            self.reshown = false;
+            g.hold = self.shelf.keep;
+            self.saving = self.shelf.keep.then_some(0);
+        }
+        if g.mode == Mode::Demo {
+            if g.phase == Phase::Play {
+                self.cuts.tick();
+            }
+            g.angle = self.cuts.angle.map(|a| (a, self.cuts.age));
+        }
         g.heard.iter().for_each(|&n| self.sounds.play(n));
         g.said.into_iter().for_each(say);
         if paused != g.paused {
@@ -852,11 +950,13 @@ impl Divide {
                         self.party.close("");
                         self.go(Page::Party);
                     }
+                    4 => self.options.bonus ^= true,
                     n => self.choose([1, 3, 4][n - 1]),
                 },
                 Key::Left | Key::Right if self.option == settings::EXTRA => {
                     self.extra = cycle(self.extra, by, EXTRAS.len());
                 }
+                _ if confirm && self.option == settings::REPLAY => self.go(Page::Reels),
                 _ if confirm && self.option == settings::RECORD => {
                     self.unit = 0;
                     self.go(Page::Record(0));
@@ -870,6 +970,14 @@ impl Divide {
                     }
                 }
                 _ => {}
+            },
+            Page::Reels => match self.shelf.key(key) {
+                reel::News::None => {}
+                reel::News::Leave => self.go(Page::Options),
+                reel::News::Watch(marked) => {
+                    let reels = marked.into_iter().map(|i| (i, self.shelf.reels[i].clone())).collect();
+                    self.screen(reel::Show::new(reels, self.shelf.view, false));
+                }
             },
             Page::Record(0) if self.shown == 2 => match key {
                 Key::Up | Key::Down => self.unit = cycle(self.unit, by, self.recorded()),
@@ -1012,7 +1120,11 @@ impl Divide {
             } else if self.page == Page::Briefing && self.clock >= 1200 {
                 self.chosen = self.chosen.max(1);
             } else if self.page == Page::Title && self.clock >= 900 {
-                self.quick(true);
+                match self.last.clone().filter(|_| !self.reshown) {
+                    Some(last) => self.screen(reel::Show::new(vec![(0, last)], 0, true)),
+                    None => self.quick(true),
+                }
+                self.reshown ^= true;
             }
         }
         if matches!(self.page, Page::Duel | Page::Select(_)) {
@@ -1031,7 +1143,7 @@ impl Divide {
         let mut wire = vec![];
         let t = self.clock as f32;
         match self.page {
-            Page::Title | Page::Options | Page::Party | Page::Record(_) => sdk::scene::show(None),
+            Page::Title | Page::Options | Page::Party | Page::Record(_) | Page::Reels => sdk::scene::show(None),
             Page::Names => self.view.names(&self.names.signs(), self.clock, aspect)?,
             Page::Briefing => {
                 wire = self.view.tower(self.beaten, self.room, &self.path, self.clock, aspect)?;

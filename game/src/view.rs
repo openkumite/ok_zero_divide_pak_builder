@@ -6,6 +6,7 @@ use crate::{
     model::{self, Look, Model},
     names::Sign,
     player::{Ledge, MOST, Player},
+    reel::Angle,
     rules::UNIT,
     settings::Camera,
 };
@@ -109,6 +110,25 @@ fn lines(mat: Mat4, units: f32) -> Vec<[Vec2; 2]> {
         }
     }
     edges
+}
+/// Where a replay's camera is, and what it looks at.
+fn aside(angle: Angle, age: f32, at: &[Vec2], axis: Vec2, edge: f32) -> [Vec3; 2] {
+    let (mid, gap) = ((at[0] + at[1]) * 0.5, at[0].distance(at[1]));
+    let around = |turn: f32| Vec2::from_angle(turn).rotate(axis.perp());
+    match angle {
+        Angle::Far => [Vec3::new(0., 3.8, edge * 2.35), Vec3::new(0., 1.4, 0.)],
+        Angle::Shoulder => {
+            let way = (at[1] - at[0]).normalize_or(axis);
+            [xyz(at[0] - way * 2.3 + around(0.) * 1.1, 1.6), xyz(at[1].lerp(at[0], 0.2), 1.1)]
+        }
+        Angle::Corner(turn) => [xyz(Vec2::from_angle(turn) * edge * 1.05, 2.8), xyz(mid, 1.)],
+        Angle::Orbit(turn) => [xyz(mid + around(turn + age * 0.025) * (gap + 2.8), 1.4), xyz(mid, 1.)],
+        Angle::Above(turn) => [xyz(mid + around(turn) * 2.2, 6.), xyz(mid, 0.3)],
+        Angle::Free([turn, rise]) => {
+            let away = (0.5 + gap * 1.03).max(3.5);
+            [xyz(mid + around(turn) * away * rise.cos(), 1.2 + away * rise.sin()), xyz(mid, 1.2)]
+        }
+    }
 }
 /// How much brighter a flash makes everything.
 const FLASH: f32 = 1.4;
@@ -606,6 +626,12 @@ impl View {
         if let (Some(_), Phase::Result(_), Some(w)) = (fallen, phase, f.winner()) {
             let eye = at[w] + crate::player::facing(shot.players[w].heading) * 2.3;
             return self.show(xyz(eye, 1.35), xyz(at[w], 0.98), at, shot.ticks);
+        }
+        if let Some((angle, age)) = f.angle
+            && matches!(phase, Phase::Play | Phase::Result(..fight::POSE))
+        {
+            let [eye, aim] = aside(angle, age as f32, at, axis, f.edge);
+            return self.show(eye, aim, at, shot.ticks);
         }
         let mut mid = (at[0] + at[1]) * 0.5;
         let mut gap = at[0].distance(at[1]);
