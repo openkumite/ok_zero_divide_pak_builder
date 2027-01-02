@@ -11,8 +11,10 @@ pub const PUFF: u8 = 2;
 pub const BURST: u8 = 3;
 pub const GLOW: u8 = 4;
 pub const RAY: u8 = 5;
+pub const TRAIL: u8 = 6;
 pub const BLAST: u8 = 7;
-pub const BOLT: u8 = 8;
+const DROP: u8 = 9;
+const SPLASH: u8 = 10;
 pub const FLAME: u8 = 11;
 pub const FOAM: u8 = 12;
 const BIRD: u8 = 14;
@@ -34,26 +36,35 @@ pub struct Spark {
     /// Metres a step.
     pub speed: Vec3,
     pub size: f32,
+    /// Steps until it shows.
+    pub wait: u8,
 }
 impl Spark {
     pub fn new(kind: u8, place: Vec3, speed: Vec3) -> Self {
-        Self { kind, age: 0, place, speed, size: 1. }
+        Self { kind, age: 0, place, speed, size: 1., wait: 0 }
     }
     fn life(&self) -> u8 {
         match self.kind {
-            SPARKS => 6,
+            SPARKS | TRAIL => 6,
             CHIP => 24,
             PUFF => 9,
             BURST => 14,
             GLOW | RAY => 16,
-            BOLT => 12,
             FLAME => 31,
             _ => 20,
         }
     }
     fn step(&mut self) -> bool {
+        if self.wait > 0 {
+            self.wait -= 1;
+            return true;
+        }
         self.age += 1;
         self.place += self.speed;
+        if self.kind == FLAME {
+            // A breath loses a fortieth of its first speed a step.
+            self.speed *= 1. - 1. / (41. - f32::from(self.age));
+        }
         if self.kind == CHIP {
             self.speed.y -= WEIGHT;
             if self.place.y < 0.02 && self.speed.y < 0. {
@@ -91,6 +102,19 @@ pub fn scenery(arena: usize, ticks: u32) -> Vec<Spark> {
             let fire = |(n, [x, z]): (u32, [f32; 2])| far(FIRE, (ticks / 2 + n * 5) % 12, [x, 11.3, z], 40.);
             let corners = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|c| c.map(|c: f32| c * 27.34));
             (0..).zip(corners).map(fire).collect()
+        }
+        7 => {
+            // Water drips from somewhere above.
+            let (n, step) = (ticks / 2 / 40, ticks / 2 % 40);
+            let (sin, cos) = (n as f32 * 2.4).sin_cos();
+            let [x, z] = [sin, cos].map(|v| v * (1. + (n * 7 % 11) as f32 * 0.4));
+            let small =
+                |kind, age, y| Spark { size: 0.5, ..Spark { age, ..Spark::new(kind, Vec3::new(x, y, z), Vec3::ZERO) } };
+            match step {
+                0..18 => vec![small(DROP, step as u8, 6.3 - step as f32 * 0.35)],
+                18..27 => vec![small(SPLASH, step as u8 - 18, 0.08)],
+                _ => vec![],
+            }
         }
         _ => vec![],
     }
@@ -156,6 +180,18 @@ impl Effects {
             self.add(CHIP, at, way * 0.07 + Vec3::Y * 0.03);
         }
     }
+    /// A shot bursts three times at once, and twice more behind.
+    pub fn blast(&mut self, at: Vec3) {
+        for (wait, n) in [(0, 3), (5, 2)] {
+            for _ in 0..n {
+                let place = at + self.way() * 0.4;
+                self.add(BURST, place, Vec3::ZERO);
+                if let Some(s) = self.sparks.last_mut().filter(|s| s.place == place) {
+                    s.wait = wait;
+                }
+            }
+        }
+    }
     /// A unit flies off `who`, away from the blow.
     pub fn tear(&mut self, who: usize, part: usize, at: Vec3, away: Vec2) {
         self.add(BLAST, at, Vec3::ZERO);
@@ -201,7 +237,7 @@ impl Sheet {
     /// The squares of all sprites, those that cover and those that shine apart. `right` and `up` are the picture's.
     pub fn quads(&self, sparks: &[Spark], mix: f32, right: Vec3, up: Vec3) -> [Vec<Vertex>; 2] {
         let mut out = [vec![], vec![]];
-        for s in sparks {
+        for s in sparks.iter().filter(|s| s.wait == 0) {
             let frames = &self.kinds[usize::from(s.kind)];
             let [page, flags, x, y, w, h, u, v, uw, vh] = frames[usize::from(s.age) % frames.len()];
             let (shines, color) = match flags >> 4 & 7 {

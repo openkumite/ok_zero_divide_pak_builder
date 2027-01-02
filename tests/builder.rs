@@ -109,12 +109,15 @@ fn verify(file: &Path, music: bool) -> Result<()> {
     }
     // What the builder adds to the converter's files.
     for file in [
+        "images/bolts.png",
         "images/effects.png",
         "images/map_frames.png",
         "images/map_sky.png",
         "images/units.png",
         "models/map_face.glb",
+        "models/shell.glb",
         "rules/effects.bin",
+        "rules/skies.bin",
         "rules/sounds.bin",
     ] {
         expected.push(format!("assets/{file}"));

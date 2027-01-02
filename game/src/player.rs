@@ -397,6 +397,10 @@ impl Ring<'_> {
             self.react(i, r);
         } else if self.players[i].marks & DOWN != 0 {
             rest += mashed;
+            // A blow to one on the ground leaves it lying again.
+            if self.players[i].ended && self.rules[i].get(self.players[i].id).is_some_and(|m| m.end() == 0) {
+                self.start(i, self.follow(i));
+            }
         } else {
             self.act(i);
         }

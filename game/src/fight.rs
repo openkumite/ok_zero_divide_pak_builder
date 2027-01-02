@@ -88,6 +88,24 @@ const SHOTS: [([i32; 2], [i16; 2], i32, i16); 3] =
 /// What part of a blow goes through what is left of the armour.
 const PLATES: [i32; 8] = [3, 3, 3, 4, 5, 6, 7, 8];
 const SHOT_RADIUS: f32 = 100.;
+/// DRACO's breaths, from 0x800b1338 on: the way ahead and up, the launch and the volume that hits.
+const BREATHS: [(Vec2, [i16; 2], i16); 3] = [
+    (Vec2::new(0.996, -0.086), [44, 224], 0),
+    (Vec2::new(0.996, 0.96), [44, 224], 0),
+    (Vec2::new(0.996, 0.086), [32, 448], 6),
+];
+const BREATH: [i32; 2] = [3, 20];
+const PUFF_RADIUS: f32 = 32.;
+/// A puff of a breath: it hurts once.
+#[derive(Clone, Copy)]
+struct Puff {
+    by: usize,
+    kind: usize,
+    heading: i32,
+    place: Vec3,
+    speed: Vec3,
+    age: u8,
+}
 #[derive(Clone, Copy)]
 pub struct Shot {
     pub place: Vec3,
@@ -95,6 +113,17 @@ pub struct Shot {
     kind: usize,
     speed: f32,
     pub age: u8,
+}
+impl Shot {
+    pub fn way(&self) -> Vec3 {
+        let (ahead, pitch) = (facing(self.heading), SHOTS[self.kind].2);
+        let fall = if pitch == 0 { 0. } else { (pitch as f32 / 4096. * std::f32::consts::TAU).sin() };
+        Vec3::new(ahead.x, -fall, ahead.y)
+    }
+    /// Where the picture has it between two steps.
+    pub fn shown(&self, mix: f32) -> Vec3 {
+        self.place - self.way() * self.speed * UNIT * (1. - mix)
+    }
 }
 
 /// Only the last two seconds of the round are kept. The replay reads
@@ -151,6 +180,7 @@ pub struct Fight {
     pub impact: Option<Impact>,
     pub holds: Vec<Option<Hold>>,
     pub shots: Vec<Option<Shot>>,
+    puffs: Vec<Puff>,
     pub effects: Effects,
     pub round: u16,
     pub ticks: u32,
@@ -274,6 +304,7 @@ impl Body {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Blow {
     life: i32,
     balance: i32,
@@ -341,6 +372,7 @@ impl Fight {
             impact: None,
             holds: vec![None; n],
             shots: vec![None; n],
+            puffs: vec![],
             effects: Effects::default(),
             clock: 0,
             record: None,
@@ -547,7 +579,7 @@ impl Fight {
                 self.hurt(self.players[i].thrower, i, damage);
             }
         }
-        let shot = self.shoot(&bound);
+        let shot = self.shoot(&bound).or(self.breathe(&bound));
         event = event.or(shot);
         if shot == Event::None {
             event = event.or(self.strike(&bound));
@@ -576,22 +608,17 @@ impl Fight {
         let sound = self.rules[i].get(p.id).and_then(Move::sound);
         self.heard.extend(sound.filter(|s| p.tick == s.1 + 1).map(|s| s.0));
     }
-    /// The light some moves throw off, DRACO's fire and NEREID's lightning, and the sparks of broken units.
+    /// The sparks of broken units, and the splashes.
     fn glow(&mut self) {
         for i in 0..self.players.len() {
             let p = self.players[i];
             if p.bound || p.out {
                 continue;
             }
-            let kind = match self.rules[i].get(p.id).and_then(Move::sound).map(|s| s.0) {
-                Some(0x0c) => effects::FLAME,
-                Some(0x0e | 0x0f) => effects::BOLT,
-                _ => 0,
-            };
             let broken = |n: usize| self.breaks && p.armor[self.rules[i].parts[n]] < BROKEN;
             let turn = (self.ticks / 2) as usize;
             let splash = self.wet && (turn + i * 2).is_multiple_of(4);
-            if kind == 0 && !splash && !(self.breaks && turn.is_multiple_of(4)) {
+            if !splash && !(self.breaks && turn.is_multiple_of(4)) {
                 continue;
             }
             let Some(body) = self.body(i) else { continue };
@@ -602,13 +629,7 @@ impl Fight {
                     self.effects.add(effects::FOAM, Vec3::new(at.x, 0.05, at.z), Vec3::ZERO);
                 }
             }
-            let strikes = body.volumes.iter().filter(|v| kind > 0 && v.0 >= 0).map(|v| v.1 * UNIT).collect::<Vec<_>>();
             let loose: Vec<_> = (0..body.volumes.len()).filter(|&n| turn.is_multiple_of(4) && broken(n)).collect();
-            let ahead = facing(p.heading) * 0.12;
-            for at in strikes {
-                let speed = if kind == effects::FLAME { Vec3::new(ahead.x, 0., ahead.y) } else { Vec3::ZERO };
-                self.effects.add(kind, at, speed);
-            }
             if let Some(&n) = loose.get(turn / 4 % loose.len().max(1)) {
                 self.effects.leak(body.volumes[n].1 * UNIT);
             }
@@ -863,11 +884,11 @@ impl Fight {
             self.shots[i] = Some(Shot { place, heading: p.heading, kind: m.extra(), speed: 32., age: 0 });
         }
         let Some(mut s) = self.shots[i] else { return };
-        let pitch = SHOTS[s.kind].2;
         s.speed = (s.speed + 8.).min(256.);
-        let ahead = facing(s.heading);
-        let fall = if pitch == 0 { 0. } else { (pitch as f32 / 4096. * std::f32::consts::TAU).sin() };
-        s.place += Vec3::new(ahead.x, -fall, ahead.y) * s.speed * UNIT;
+        if s.age % 2 == 0 {
+            self.effects.add(effects::TRAIL, s.place - s.way() * 64. * UNIT, Vec3::ZERO);
+        }
+        s.place += s.way() * s.speed * UNIT;
         s.age += 1;
         let over = s.place.y < 0. || s.age >= 90 || s.place.x.abs().max(s.place.z.abs()) > EDGE;
         self.shots[i] = (!over).then_some(s);
@@ -877,30 +898,64 @@ impl Fight {
         for i in (0..self.players.len()).filter(|&i| !bound[i]) {
             self.fly(i);
             let Some(s) = self.shots[i] else { continue };
-            let (damage, launch, _, zone) = SHOTS[s.kind];
-            let at = s.place / UNIT;
-            for j in 0..self.players.len() {
-                let victim = self.players[j];
-                if self.side(i) == self.side(j) || bound[j] || victim.ledge.is_some() || !victim.alive() {
-                    continue;
+            let ([life, balance], launch, _, zone) = SHOTS[s.kind];
+            let blow = Blow { life, balance, launch, breaks: 0, push: s.heading, side: 0 };
+            let e = self.reach(i, s.place, SHOT_RADIUS, zone, blow, bound);
+            if e != Event::None {
+                self.effects.blast(s.place);
+                self.shots[i] = None;
+                event = e;
+            }
+        }
+        event
+    }
+    /// What flies off `i` hits the first one it touches.
+    fn reach(&mut self, i: usize, place: Vec3, radius: f32, zone: i16, blow: Blow, bound: &[bool]) -> Event {
+        for j in 0..self.players.len() {
+            let victim = self.players[j];
+            if self.side(i) == self.side(j) || bound[j] || victim.ledge.is_some() || !victim.alive() {
+                continue;
+            }
+            let Some(body) = self.body(j) else { continue };
+            let touched =
+                body.volumes.iter().zip(&self.rules[j].parts).filter(|(v, _)| far(v.1, place / UNIT) <= v.2 + radius);
+            for (state, part) in touched.map(|(v, p)| (if v.0 < 0 { v.0 } else { 0x80 }, *p)).collect::<Vec<_>>() {
+                let e = self.land([i, j], &victim, zone, state, (place, part), blow);
+                if e != Event::None {
+                    return e;
                 }
-                let Some(body) = self.body(j) else { continue };
-                let touched =
-                    body.volumes.iter().zip(&self.rules[j].parts).filter(|(v, _)| far(v.1, at) <= v.2 + SHOT_RADIUS);
-                for (state, part) in touched.map(|(v, p)| (if v.0 < 0 { v.0 } else { 0x80 }, *p)).collect::<Vec<_>>() {
-                    let blow =
-                        Blow { life: damage[0], balance: damage[1], launch, breaks: 0, push: s.heading, side: 0 };
-                    let e = self.land([i, j], &victim, zone, state, (s.place, part), blow);
-                    if e != Event::None {
-                        self.effects.add(effects::BLAST, s.place, Vec3::ZERO);
-                        self.shots[i] = None;
-                        event = e;
-                        break;
-                    }
-                }
-                if self.shots[i].is_none() {
-                    break;
-                }
+            }
+        }
+        Event::None
+    }
+    /// DRACO breathes out a puff every other step; each goes on by itself, slower and slower.
+    fn breathe(&mut self, bound: &[bool]) -> Event {
+        for i in (0..self.players.len()).filter(|&i| !bound[i]) {
+            let p = self.players[i];
+            let Some(kind) = self.rules[i].get(p.id).and_then(Move::breath).filter(|&k| k < BREATHS.len()) else {
+                continue;
+            };
+            let Some(head) = self.body(i).filter(|_| p.tick % 2 == 1).map(|b| b.volumes[0].1 * UNIT) else { continue };
+            let (ahead, way) = (facing(p.heading), BREATHS[kind].0);
+            let way = Vec3::new(ahead.x * way.x, way.y, ahead.y * way.x);
+            let (place, speed) = (head + way * 72. * UNIT, way * 40. * UNIT);
+            self.puffs.push(Puff { by: i, kind, heading: p.heading, place, speed, age: 0 });
+            self.effects.add(effects::FLAME, place, speed);
+        }
+        let mut event = Event::None;
+        for mut p in std::mem::take(&mut self.puffs) {
+            p.place += p.speed;
+            p.speed *= 1. - 1. / (40. - f32::from(p.age));
+            p.age += 1;
+            let (_, launch, zone) = BREATHS[p.kind];
+            let blow = Blow { life: BREATH[0], balance: BREATH[1], launch, breaks: 0, push: p.heading, side: 0 };
+            // The flames are all there is to see: no sparks of a blow.
+            let sparks = self.effects.sparks.len();
+            let e = self.reach(p.by, p.place, PUFF_RADIUS, zone, blow, bound);
+            self.effects.sparks.truncate(sparks);
+            match e {
+                Event::None if p.age < 16 => self.puffs.push(p),
+                e => event = event.or(e),
             }
         }
         event

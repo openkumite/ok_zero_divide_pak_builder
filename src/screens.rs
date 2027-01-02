@@ -117,7 +117,11 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
         Ok((file.get(frames)?.to_vec(), Tim::packed(file.get(sheet)?)?))
     });
     let more = more.into_iter().collect::<Result<Vec<_>>>().context("the arenas' sprites")?;
-    effects(&sheets, Table::parse(&game.read("SYS/SYSALL.DAT")?)?.get(0)?, &more, to).context("the effects")?;
+    let all = game.read("SYS/SYSALL.DAT")?;
+    let all = Table::parse(&all)?;
+    effects(&sheets, all.get(0)?, &more, to).context("the effects")?;
+    solid("shell", Table::parse(all.get(1)?)?.get(0)?, to)?;
+    skies(&mut game, to).context("the skies")?;
     let sounds = sounds(&game.read("SYS/SYS_SE.DAT")?).context("the sounds")?;
     to.write("rules/sounds.bin", &Out(sounds).bytes())?;
 
@@ -133,11 +137,35 @@ pub fn write(disc: &dyn DiscFile, to: &dyn Vfs) -> Result<()> {
         t.clut.as_mut().context("the map has no colours")?.colours.truncate(16);
         to.write(&format!("images/{name}.png"), &png(t.width(), t.height, &t.pictures()[0])?)?;
     }
-    let objects = parse(&lz(at(2)?)?).context("the face")?;
+    solid("map_face", &lz(at(2)?)?, to)
+}
+/// A model without textures.
+fn solid(name: &str, tmd: &[u8], to: &dyn Vfs) -> Result<()> {
+    let objects = parse(tmd).context(name.to_string())?;
     let vram = Vram::default();
     let mut scene = Scene::new(&vram);
     let parts: Vec<Part> = objects.iter().map(Part::from).collect();
-    let mesh = scene.mesh("face", &parts, &[])?;
-    scene.glb.root(serde_json::json!({"name": "face", "mesh": mesh}));
-    to.write("models/map_face.glb", &scene.glb.finish()?)
+    let mesh = scene.mesh(name, &parts, &[])?;
+    scene.glb.root(serde_json::json!({"name": name, "mesh": mesh}));
+    to.write(&format!("models/{name}.glb"), &scene.glb.finish()?)
+}
+/// The other colours of two backdrops, 256 each: the sunset and the night of arena 1, then arena 3's sky and its
+/// lightning. And the bolts, which lie on a sheet of arena 3.
+fn skies(game: &mut Game, to: &dyn Vfs) -> Result<()> {
+    let mut out = vec![];
+    for (arena, n) in [(1, 2), (3, 4)] {
+        let file = game.read(&format!("STAGE/STAGE{arena:02}.DAT"))?;
+        let file = Table::parse(&file)?;
+        for palette in Table::parse(file.get(3)?)?.iter().take(n) {
+            ensure!(palette.len() == 512, "a palette is cut short");
+            out.extend(palette.as_chunks().0.iter().flat_map(|c| colour(u16::from_le_bytes(*c))));
+        }
+        if arena == 3 {
+            let bolts = Tim::packed(file.get(22)?)?;
+            let rows = bolts.pictures()[0].get(..PAGE * 48 * 4).context("no bolts")?.to_vec();
+            to.write("images/bolts.png", &png(PAGE, 48, &rows)?)?;
+        }
+    }
+    ensure!(out.len() == 6 * 1024, "a palette is missing");
+    to.write("rules/skies.bin", &out)
 }

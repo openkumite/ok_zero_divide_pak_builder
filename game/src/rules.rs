@@ -118,6 +118,8 @@ impl Move {
     pub fn end(&self) -> i16 { self.fields[1] }
     pub fn after(&self) -> u16 { self.word(2) }
     pub fn lift(&self) -> i16 { self.fields[3] }
+    /// Which of DRACO's three breaths it is: ahead, up or low.
+    pub fn breath(&self) -> Option<usize> { (self.word(4) >> 8 == 0x82).then_some(usize::from(self.word(4) & 255)) }
     pub fn speed(&self) -> i16 { self.fields[5] }
     pub fn heading(&self) -> i32 { self.fields[6].into() }
     pub fn flags(&self) -> u16 { self.word(7) }
