@@ -30,6 +30,7 @@ pub mod picture {
     pub const DRAW: u32 = 8;
     pub const RED: u32 = 9;
     pub const WINNER: u32 = 39;
+    pub const OVER: u32 = 183;
     pub const GREEN: u32 = 40;
     pub const RUST: u32 = 41;
     pub const PLAIN: u32 = 42;
@@ -770,6 +771,9 @@ impl Canvas {
         self.y = margin;
         if let Some(n) = g.join {
             return self.join(g, n);
+        }
+        if g.gone.is_some_and(|n| n >= crate::GONE[0]) {
+            return self.piece(pic::OVER, [0., 192., 256., 64.], [128., 80., 256., 64.], FULL_TINT);
         }
         if f.paused {
             if f.guide {

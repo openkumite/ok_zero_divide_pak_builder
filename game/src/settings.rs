@@ -16,6 +16,7 @@ pub const ITEMS: [&str; 11] = [
     "REPLAY",
 ];
 pub const LEVELS: [&str; 3] = ["EASY", "NORMAL", "HARD"];
+pub const HANDICAP: usize = 4;
 pub const RECORD: usize = 7;
 pub const EXTRA: usize = 8;
 pub const REPLAY: usize = 10;
@@ -27,17 +28,15 @@ pub enum Camera {
     Switch,
     Rolling,
     Player,
-    Wide,
 }
 impl Camera {
-    const ALL: [Self; 5] = [Self::Normal, Self::Switch, Self::Rolling, Self::Player, Self::Wide];
+    const ALL: [Self; 4] = [Self::Normal, Self::Switch, Self::Rolling, Self::Player];
     fn label(self) -> &'static str {
         match self {
             Self::Normal => "NORMAL",
             Self::Switch => "SWITCH",
             Self::Rolling => "ROLLING",
             Self::Player => "PLAYER",
-            Self::Wide => "WIDE",
         }
     }
 }
@@ -78,28 +77,27 @@ impl Settings {
             0 => self.difficulty = cycle(self.difficulty, d, 3),
             1 => self.goal = 2 + cycle(self.goal as usize - 2, d, 4) as u8,
             2 => {
-                let times = [30, 45, 60, 75, 90, 0];
+                let times = [30, 45, 60, 75];
                 let i = times.iter().position(|t| *t == self.seconds).unwrap_or(2);
                 self.seconds = times[cycle(i, d, times.len())];
             }
             3 => self.camera = Camera::ALL[cycle(self.camera as usize, d, Camera::ALL.len())],
-            // Left is for the first player, right for the second.
-            4 => {
-                let hp = &mut self.health[usize::from(d > 0)];
-                *hp = if *hp == 25 { 100 } else { *hp - 25 };
-            }
             5 => self.music = !self.music,
             6 => self.breaks = !self.breaks,
             9 => self.classic = !self.classic,
             _ => {}
         }
     }
+    /// Each player sets their own, right for less.
+    pub fn handicap(&mut self, side: usize, d: isize) {
+        let hp = &mut self.health[side];
+        *hp = 25 + 25 * cycle(usize::from(*hp) / 25 - 1, -d, 4) as u8;
+    }
     pub fn value(self, row: usize) -> String {
         let toggle = |on| if on { "ON" } else { "OFF" };
         match row {
             0 => LEVELS[self.difficulty],
             1 => return self.goal.to_string(),
-            2 if self.seconds == 0 => "NO LIMIT",
             2 => return self.seconds.to_string(),
             3 => self.camera.label(),
             4 => return format!("1P {:>4}%   2P {:>3}%", self.health[0], self.health[1]),

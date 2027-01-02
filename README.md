@@ -48,8 +48,8 @@ over the first fighter.
   Left / Right and the period key to lock in. Esc unlocks the picks. The match starts once both players
   confirm, in the second player's home arena.
 - **Option** sets CPU level, rounds to win (2–5), time limit, view mode, VS handicap, music (D.J.), UNIT
-  BREAK, and the controls. Use Left / Right to change a setting; for the handicap Left is player 1 and
-  Right is player 2, 100, 75, 50 or 25 percent of the health. Settings last for the session, best time
+  BREAK, and the controls. Use Left / Right to change a setting; for the handicap each pad sets its
+  own player, 100, 75, 50 or 25 percent of the health, and confirm sets the other's. Settings last for the session, best time
   and score are kept.
 - **Option → Extra** is this pak's own: **MULTI** is [multiplayer](#multiplayer), **CPU** and **TRAIN**
   let you select both fighters and the arena against the computer or a dummy, **MOTION** shows every
@@ -64,7 +64,6 @@ to add Zulu, Xtal and Neco to these modes. Extra always offers all eleven.
 
 **View Mode** starts on Normal. Switch alternates the camera angle each round.
 Rolling moves around the action. Player looks over the first fighter’s shoulder.
-Wide shows more of the arena.
 
 ## Controls
 
