@@ -4,6 +4,7 @@ mod cpu;
 mod effects;
 mod ending;
 pub mod fight;
+mod gear;
 pub mod model;
 mod names;
 mod party;

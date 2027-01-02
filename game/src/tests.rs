@@ -1374,3 +1374,26 @@ fn a_lost_tower_ends_with_game_over() -> Result<()> {
     assert_eq!(g.page, Page::Title);
     Ok(())
 }
+
+#[test]
+fn a_tail_swings_in_one_piece_and_over_the_floor() {
+    use glam::{Mat4, Vec3};
+    let gear = crate::gear::of("assets/fighters/io_1.glb");
+    let long: Vec<f32> = gear.iter().flat_map(|g| g.links.iter().map(|l| l.1)).collect();
+    let mut tail = crate::gear::Worn::new(gear);
+    for tick in 0..400u32 {
+        // It stands, turns fast, falls to the floor; then the fight is somewhere else at once.
+        let turn = if tick > 60 { tick as f32 * 0.3 } else { 0. };
+        let place = Vec3::new(if tick > 300 { 8. } else { 0. }, if tick > 200 { 0.15 } else { 1.3 }, 0.);
+        let body = Mat4::from_translation(place) * Mat4::from_rotation_y(turn);
+        let links = tail.hang(&[body; 21], if tick > 300 { tick + 500 } else { tick });
+        assert_eq!(links.len(), long.len());
+        for (i, l) in links.iter().enumerate() {
+            let end = l.transform_point3(Vec3::X * long[i]);
+            assert!((l.determinant() - 1.).abs() < 1e-3 && end.y > -0.01, "{tick} {i} {end}");
+            let next = links.get(i + 1).map_or(end, |n| n.w_axis.truncate());
+            assert!(end.distance(next) < 1e-3, "{tick}: link {i} ends at {end}, the next starts at {next}");
+        }
+    }
+    assert!(crate::gear::of("assets/fighters/io_1_shadow.glb").is_empty());
+}
