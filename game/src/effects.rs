@@ -169,6 +169,14 @@ impl Effects {
     pub fn add(&mut self, kind: u8, place: Vec3, speed: Vec3) {
         self.later(0, kind, place, speed);
     }
+    /// Takes away the flame that burned someone here.
+    pub fn douse(&mut self, at: Vec3) {
+        let far = |s: &Spark| s.place.distance_squared(at);
+        let flames = self.sparks.iter().enumerate().filter(|(_, s)| s.kind == FLAME);
+        if let Some((i, _)) = flames.min_by(|a, b| far(a.1).total_cmp(&far(b.1))) {
+            self.sparks.remove(i);
+        }
+    }
     /// One that shows `wait` steps from now.
     fn later(&mut self, wait: u8, kind: u8, place: Vec3, speed: Vec3) {
         if self.sparks.len() < MOST {
@@ -297,6 +305,8 @@ pub const LOW: u8 = 1;
 pub const FELLED: u8 = 2;
 pub const GUARDED: u8 = 3;
 pub const GROUND: u8 = 6;
+/// A breath that burns; the disc's table leaves its sample out.
+pub const BURN: u8 = 255;
 impl Sounds {
     pub fn load() -> Result<Self> {
         Ok(Self::parse(&crate::read("rules/sounds.bin")?))
@@ -307,7 +317,7 @@ impl Sounds {
     }
     /// The file, how loud and how fast.
     pub fn of(&self, id: u8) -> Option<(String, f32, f32)> {
-        let &[sample, volume, pitch] = self.0.get(usize::from(id))?;
+        let &[sample, volume, pitch] = if id == BURN { &[7, -1, -1] } else { self.0.get(usize::from(id))? };
         let volume = if volume < 0 { 0.33 } else { f32::from(volume) / 29000. };
         let speed = if pitch < 0 { 1. } else { f32::from(pitch) / 4096. * 44100. / rate(sample) };
         Some((format!("sounds/effect_{sample:02}.flac"), volume, speed))
