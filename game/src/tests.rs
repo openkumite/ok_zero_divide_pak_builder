@@ -1203,7 +1203,7 @@ fn one_thrown_out_falls_to_the_ground_of_the_arena() -> Result<()> {
     if !pak()? {
         return Ok(());
     }
-    for (arena, depth, hp) in [(3, -6000., FULL), (7, -3960., FULL), (7, -3960., -1)] {
+    for (arena, depth, hp) in [(3, -6000., FULL), (7, -3960., FULL), (7, -3960., 90), (7, -3960., -1)] {
         let mut f = fight(Mode::Versus, [0, 1], 2.)?;
         f.enter(arena);
         f.players[0].pos.x = EDGE + 0.1;
@@ -1214,8 +1214,8 @@ fn one_thrown_out_falls_to_the_ground_of_the_arena() -> Result<()> {
             fell += 1;
             assert!(fell < 130);
         }
-        // Who still had life lies there whole; who was knocked out dissolves.
-        assert_eq!((f.ring_out, f.gone(0, 100).is_some()), (hp >= 0, hp < 0));
+        // Who was not hit lies there whole; the others dissolve.
+        assert_eq!((f.ring_out, f.gone(0, 100).is_some()), (hp >= 0, hp < FULL));
         assert!(fell > 70);
         // The picture stays for a while after the landing, and the round ends at its own time after that.
         let mut wait = 0;
@@ -1446,19 +1446,26 @@ fn a_boss_lies_there_for_its_last_words() -> Result<()> {
 }
 
 #[test]
-fn the_last_boss_follows_whom_it_knocks_out() -> Result<()> {
+fn a_winner_past_the_edge_falls_too_and_still_wins() -> Result<()> {
     if !pak()? {
         return Ok(());
     }
-    for (boss, falls) in [(9, true), (8, false)] {
-        let mut f = Fight::new(Mode::Arcade, [0, boss])?;
+    for (foe, past) in [(9, 0.5), (8, 0.5), (1, 0.5), (1, -0.5)] {
+        let mut f = Fight::new(Mode::Arcade, [0, foe])?;
         f.phase = Phase::Result(1);
         f.players[0].out = true;
-        f.players[1].pos.x = f.edge + 0.5;
+        f.players[1].pos.x = f.edge + past;
         for _ in 0..200 {
             f.tick(&Input::default());
         }
-        assert_eq!((f.winner(), f.players[1].placed(1.).1 < -10.), (Some(1), falls));
+        assert_eq!((f.winner(), f.players[1].placed(1.).1 < -10.), (Some(1), past > 0.));
     }
     Ok(())
+}
+
+#[test]
+fn the_ninth_arena_glows_red_and_goes_dark() {
+    let all: Vec<_> = (0..54).map(crate::view::ember).collect();
+    assert_eq!([0, 8, 16, 24].map(|v| all.iter().filter(|&&a| a == v).count()), [15, 16, 16, 7]);
+    assert_eq!(crate::view::ember(54 + 27), 24);
 }

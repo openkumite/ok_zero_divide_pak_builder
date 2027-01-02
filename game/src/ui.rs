@@ -942,9 +942,9 @@ impl Canvas {
                 let text = format!("{:08}", f.score[i]);
                 let zeros = text.len() - f.score[i].checked_ilog10().map_or(0, |n| n as usize + 1).min(8);
                 let x = at(63., 64.);
-                // (what adds light shows more before the fifth arena's light sky)
-                let faint = if f.wet { 255 } else { 128 };
-                self.small(pic::FAINT, x, 34., &text[..zeros], 8., [255, 255, 255, faint]);
+                // (what adds light shows more before the light skies of these arenas)
+                let faint = if matches!(g.arena, 4 | 5) { [190, 255, 255, 255] } else { [255, 255, 255, 128] };
+                self.small(pic::FAINT, x, 34., &text[..zeros], 8., faint);
                 self.small(pic::PLAIN, x + 8. * zeros as f32, 34., &text[zeros..], 8., FULL_TINT);
                 let (blows, left) = p.praise;
                 if left > 0 && (left - 1) / 4 % 2 == 0 {
