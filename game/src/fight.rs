@@ -234,6 +234,8 @@ pub struct Fight {
     pub holds: Vec<Option<Hold>>,
     pub shots: Vec<Option<Shot>>,
     puffs: Vec<Puff>,
+    /// When a breath last sounded as it burned.
+    burnt: u32,
     pub effects: Effects,
     pub round: u16,
     pub ticks: u32,
@@ -431,6 +433,7 @@ impl Fight {
             holds: vec![None; n],
             shots: vec![None; n],
             puffs: vec![],
+            burnt: 0,
             effects: Effects::default(),
             clock: 0,
             record: None,
@@ -1052,13 +1055,32 @@ impl Fight {
             p.age += 1;
             let (_, launch, zone) = BREATHS[p.kind];
             let blow = Blow { life: BREATH[0], balance: BREATH[1], launch, breaks: 0, push: p.heading, side: 0 };
-            // The flames are all there is to see: no sparks of a blow.
-            let sparks = self.effects.sparks.len();
-            let e = self.reach(p.by, p.place, PUFF_RADIUS, zone, blow, bound);
+            // While the first one that burns makes someone reel, those that arrive fly past (two recorded breaths).
+            let foe = &self.players[self.players[p.by].foe];
+            let fresh = matches!(foe.id, 0x1d..=0x30) && foe.before != foe.id && matches!(foe.tick, 1..=5);
+            if fresh && foe.pos.distance(Vec2::new(p.place.x, p.place.z)) < 0.5 {
+                continue;
+            }
+            // No sparks or sound of a blow, and no combo.
+            let (sparks, heard, combo) = (self.effects.sparks.len(), self.heard.len(), self.players[p.by].combo);
+            let e = if fresh { Event::None } else { self.reach(p.by, p.place, PUFF_RADIUS, zone, blow, bound) };
             self.effects.sparks.truncate(sparks);
+            self.players[p.by].combo = combo;
             match e {
                 Event::None if p.age < 16 => self.puffs.push(p),
-                e => event = event.or(e),
+                Event::None => {}
+                e => {
+                    self.effects.douse(p.place);
+                    if e != Event::Guard {
+                        self.heard.truncate(heard);
+                        // Twice in a recorded breath, a third of a second apart.
+                        if self.ticks.abs_diff(self.burnt) >= 20 {
+                            self.burnt = self.ticks;
+                            self.heard.push(effects::BURN);
+                        }
+                    }
+                    event = event.or(e);
+                }
             }
         }
         event
@@ -1444,8 +1466,7 @@ impl Fight {
         let lost = self.timeout() && self.winner().is_some_and(|w| w != self.side(i));
         let p = &self.players[i];
         if p.out {
-            // It is whole until it lies at the bottom, and stays so if no blow sent it there.
-            // shortcut: who was hit before and jumps off dissolves too, until a recording shows that case.
+            // It is whole until it lies at the bottom, and stays so if it was never hit.
             let whole = self.health.get(i).map_or(FULL, |&percent| FULL * i32::from(percent) / 100);
             return (p.hp < whole).then_some(if p.height > self.ground {
                 0

@@ -1065,13 +1065,26 @@ fn dracos_breath_burns_a_little_at_a_time() -> Result<()> {
         return Ok(());
     }
     for (id, zone) in [(0x81, "ahead"), (0x84, "up"), (0x87, "low")] {
-        let mut f = fight(Mode::Versus, [6, 0], 3.5)?;
+        let mut f = fight(Mode::Versus, [6, 4], 2.4)?;
         play(&mut f, &[0; 8], 0, 0);
         f.players[0].id = id;
         f.players[0].tick = 0;
-        play(&mut f, &[], 0, 60);
+        let mut heard = vec![];
+        for _ in 0..120 {
+            f.tick(&Input::default());
+            heard.extend(f.heard.iter().copied());
+            assert!(f.players[0].combo < 2, "{zone}: a breath is no combo");
+        }
         let lost = FULL - f.players[1].hp;
         assert!(lost % 3 == 0 && lost < FULL / 4, "{zone}: {lost}");
+        let burns = heard.iter().filter(|&&s| s == crate::effects::BURN).count();
+        // As recorded; a low one fells, so what follows may pass over.
+        let wanted = match zone {
+            "ahead" => 2..=2,
+            "up" => 0..=0,
+            _ => 1..=2,
+        };
+        assert!(wanted.contains(&burns), "{zone}: {burns} of {heard:?}");
         assert_eq!(lost == 0, zone == "up", "{zone}: {lost}");
     }
     Ok(())
