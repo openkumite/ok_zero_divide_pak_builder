@@ -230,6 +230,8 @@ struct Divide {
     beats: u32,
     /// A match for the tower is on.
     contest: bool,
+    /// Versus was chosen with the original's secret: the computer plays both.
+    watch: bool,
     /// How long a challenger has been choosing, and whom.
     join: Option<u32>,
     /// How long the tower has been given up.
@@ -330,10 +332,19 @@ impl Divide {
             (picture::STONE, "select_05_pal02"),
             (picture::CAPTIONS, "select_08"),
             (picture::HEADER, "systim_00_pal14"),
+            (picture::MARKS, "systim_00_pal00"),
             (picture::WIDE_BLUE, "systim_02_pal02"),
         ] {
             image(id, name)?;
         }
+        // The score's first zeros add a quarter of their light: the brighter a dot, the more it covers.
+        let mut faint = png(&read("images/systim_00_pal03.png")?)?;
+        for p in faint.pixels_mut().filter(|p| p[3] != 0) {
+            let most = p.0[..3].iter().copied().max().unwrap_or(0).max(1);
+            p.0[..3].iter_mut().for_each(|v| *v = (u16::from(*v) * 255 / u16::from(most)) as u8);
+            p[3] = most / 2;
+        }
+        ensure!(sdk::texture(picture::FAINT, faint.dimensions().into(), false, &faint), "Cannot display the font");
         // The chosen unit of the records shines over its colors.
         let mut gold = png(&read("images/systim_02_pal03.png")?)?;
         gold.pixels_mut().flat_map(|p| &mut p.0[..3]).for_each(|v| *v = (f32::from(*v) * 1.6) as u8);
@@ -429,6 +440,7 @@ impl Divide {
             seat: 0,
             beats: 0,
             contest: false,
+            watch: false,
             join: None,
             gone: None,
             rival: DEFAULTS[0],
@@ -536,6 +548,7 @@ impl Divide {
         game.breaks = self.options.breaks;
         game.enter(self.arena);
         game.camera = self.options.camera;
+        game.watch = self.watch && mode == Mode::Versus && !self.contest;
         game.set_handicap(self.options.health);
         if mode == Mode::Arcade {
             game.seat = self.seat;
@@ -872,7 +885,7 @@ impl Divide {
         }
         let (ticks, playing) = (g.ticks, g.phase == Phase::Play);
         let event = g.tick(&mapped);
-        if playing && g.phase != Phase::Play && g.mode == Mode::Versus && g.finished() {
+        if playing && g.phase != Phase::Play && g.mode == Mode::Versus && !g.watch && g.finished() {
             let winner = (g.wins[0] != g.wins[1]).then(|| usize::from(g.wins[1] > g.wins[0]));
             self.saved.fought(self.picks.map(|p| p.id), winner);
             self.saved.save();
@@ -919,7 +932,7 @@ impl Divide {
                 let took = g.clock - self.round_start;
                 self.saved.played += took / 60;
                 let human = who == g.seat || g.mode == Mode::Versus;
-                if human && !matches!(g.mode, Mode::Demo | Mode::Party) {
+                if human && !g.watch && !matches!(g.mode, Mode::Demo | Mode::Party) {
                     // A ring out is no record.
                     if took < self.saved.time && !g.ring_out {
                         self.saved.time = took;
@@ -1197,6 +1210,10 @@ impl Divide {
                 if input.blurred {
                     self.paused = true;
                 }
+            }
+            if self.page == Page::Title {
+                let all = button::SHOULDERS.iter().fold(button::DOWN, |a, b| a | b);
+                self.watch = input.pads.iter().any(|p| p & all == all);
             }
             if self.page != Page::Gallery || !self.paused {
                 self.clock = self.clock.wrapping_add(1);

@@ -221,6 +221,8 @@ pub struct Fight {
     pub health: [u8; 2],
     /// Which of the two plays against the computer.
     pub seat: usize,
+    /// The computer plays both of a versus match.
+    pub watch: bool,
     /// A question keeps the end of the round.
     pub hold: bool,
     /// From where it is seen, and for how long, when not from the side.
@@ -412,6 +414,7 @@ impl Fight {
             armor: true,
             breaks: false,
             wet: false,
+            watch: false,
             ground: ABYSS,
             edge: EDGE,
             camera: Default::default(),
@@ -1472,7 +1475,8 @@ impl Fight {
             Mode::Demo => true,
             Mode::Solo | Mode::Arcade => i != self.seat,
             Mode::Party => i >= self.humans,
-            Mode::Versus | Mode::Practice => false,
+            Mode::Versus => self.watch,
+            Mode::Practice => false,
         };
         if computer {
             if !self.players[i].alive() || after {
