@@ -29,7 +29,7 @@ fn one_disc_and_a_playable_module() {
     let [disc] = game.inputs else { panic!("one input") };
     assert_eq!((game.id, disc.id, disc.required, disc.kind), ("zd", "zd", true, InputKind::Image));
     assert_eq!(game.version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(game.data, 1);
+    assert_eq!(game.data, 2);
     assert_eq!(disc.optional.iter().map(|p| p.id).collect::<Vec<_>>(), ["music"]);
     let wasm = ZeroDivide.logic();
     assert!(wasm.starts_with(b"\0asm"));
@@ -103,9 +103,21 @@ fn verify(file: &Path, music: bool) -> Result<()> {
         let name = fighter["name"].as_str().unwrap().to_ascii_lowercase();
         for file in [format!("assets/rules/{name}.bin"), format!("assets/rules/{name}_throws.bin")] {
             // The version the game expects.
-            assert_eq!(pak.read_part(&file, 0, 2)?, [1, 0], "{file}");
+            assert_eq!(pak.read_part(&file, 0, 2)?, [2, 0], "{file}");
             expected.push(file);
         }
+    }
+    // What the builder adds to the converter's files.
+    for file in [
+        "images/effects.png",
+        "images/map_frames.png",
+        "images/map_sky.png",
+        "images/units.png",
+        "models/map_face.glb",
+        "rules/effects.bin",
+        "rules/sounds.bin",
+    ] {
+        expected.push(format!("assets/{file}"));
     }
     expected.sort();
     let mut names = pak.names()?;
@@ -146,8 +158,9 @@ fn openkumite_can_draw_the_game() -> Result<()> {
         Ok(bytes)
     };
     let title = render("16", "0")?;
-    let battle = render("142", "8,0,1")?;
-    let pause = render("202", "8,0,1,256")?;
+    // The first button skips the title's opening, the demo is taken over and then paused.
+    let battle = render("420", "8,0,2,0,0,0,0,0")?;
+    let pause = render("590", "8,0,2,0,0,0,256,0,256,0")?;
     assert!(title != battle && battle != pause);
     Ok(())
 }

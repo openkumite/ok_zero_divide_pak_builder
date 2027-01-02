@@ -1,21 +1,22 @@
 //! Session settings.
 use crate::cycle;
 
-pub const ITEMS: [&str; 12] = [
+/// The disc's rows. The last but two was for the memory card, the last for replays.
+pub const ITEMS: [&str; 11] = [
     "COM LEVEL",
     "MATCH POINT",
     "TIME LIMIT",
     "VIEW MODE",
-    "1P VS HANDI",
-    "2P VS HANDI",
+    "VS HANDI",
+    "D.J.",
     "UNIT BREAK",
+    "RECORD",
+    "EXTRA",
     "KEY SETTING",
-    "MUSIC",
-    "BONUS FIGHTERS",
-    "EXTRAS",
-    "RETURN",
+    "BONUS",
 ];
-pub const EXTRAS: usize = ITEMS.len() - 2;
+pub const RECORD: usize = 7;
+pub const EXTRA: usize = 8;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Camera {
@@ -47,7 +48,8 @@ pub struct Settings {
     pub camera: Camera,
     pub health: [u8; 2],
     pub classic: bool,
-    pub armor: bool,
+    /// Broken units come off.
+    pub breaks: bool,
     pub music: bool,
     pub bonus: bool,
 }
@@ -61,7 +63,7 @@ impl Default for Settings {
             camera: Camera::Normal,
             health: [100; 2],
             classic: false,
-            armor: false,
+            breaks: false,
             music: true,
             bonus: false,
         }
@@ -72,21 +74,22 @@ impl Settings {
     pub fn change(&mut self, row: usize, d: isize) {
         match row {
             0 => self.difficulty = cycle(self.difficulty, d, 3),
-            1 => self.goal = 1 + cycle(self.goal as usize - 1, d, 5) as u8,
+            1 => self.goal = 2 + cycle(self.goal as usize - 2, d, 3) as u8,
             2 => {
                 let times = [30, 45, 60, 75, 90, 0];
                 let i = times.iter().position(|t| *t == self.seconds).unwrap_or(2);
                 self.seconds = times[cycle(i, d, times.len())];
             }
             3 => self.camera = Camera::ALL[cycle(self.camera as usize, d, Camera::ALL.len())],
-            4 | 5 => {
-                let hp = &mut self.health[row - 4];
-                *hp = 100 - 25 * cycle(usize::from((100 - *hp) / 25), d, 4) as u8;
+            // Left is for the first player, right for the second.
+            4 => {
+                let hp = &mut self.health[usize::from(d > 0)];
+                *hp = if *hp == 25 { 100 } else { *hp - 25 };
             }
-            6 => self.armor = !self.armor,
-            7 => self.classic = !self.classic,
-            8 => self.music = !self.music,
-            9 => self.bonus = !self.bonus,
+            5 => self.music = !self.music,
+            6 => self.breaks = !self.breaks,
+            9 => self.classic = !self.classic,
+            10 => self.bonus = !self.bonus,
             _ => {}
         }
     }
@@ -96,19 +99,19 @@ impl Settings {
             0 => ["EASY", "NORMAL", "HARD"][self.difficulty],
             1 => return self.goal.to_string(),
             2 if self.seconds == 0 => "NO LIMIT",
-            2 => return format!("{} SEC", self.seconds),
+            2 => return self.seconds.to_string(),
             3 => self.camera.label(),
-            4 | 5 => return format!("{}%", self.health[row - 4]),
-            6 => toggle(self.armor),
-            7 => {
+            4 => return format!("1P {:>4}%   2P {:>3}%", self.health[0], self.health[1]),
+            5 => toggle(self.music),
+            6 => toggle(self.breaks),
+            9 => {
                 if self.classic {
                     "3 BUTTON"
                 } else {
                     "4 BUTTON"
                 }
             }
-            8 => toggle(self.music),
-            9 => toggle(self.bonus),
+            10 => toggle(self.bonus),
             _ => "",
         }
         .to_string()

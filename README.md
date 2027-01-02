@@ -35,32 +35,31 @@ conversion leaves the previous finished pak intact.
 ## Start a game
 
 Use Up / Down on the title screen and press **Enter** or **J** to select. Esc goes back.
-The entries are **1 Player**, **VS Play**, **Multiplayer** and **Option**. **U** opens Extras,
-**K** starts a quick fight and **I** runs a demo. Enter during a demo takes over the first fighter.
+The title opens as the disc's does, and any button skips that. Its entries are **1 Player**, **VS Play**
+and **Option**. **I** runs a demo, which also starts by itself after 15 seconds. Enter during a demo takes
+over the first fighter.
 
-- **1 Player** starts Arcade. Choose a fighter with Left / Right, change costume with
-  Up / Down and confirm with Enter. Enter also skips the match preview. Fight all ten
-  opponents and press Enter after each match to advance or retry. Your score carries
-  forward after wins.
-- **VS Play** lets both players pick at once. On a shared keyboard P1 uses A / D and
-  V to lock in. P2 uses Left / Right and the period key to lock in. Esc unlocks the
-  picks. The match starts once both players confirm. The first player’s pick sets
-  the arena. Zero and Nereid start on the green second stage.
-- **Option** sets CPU level, rounds to win (1–5), time limit, camera, controls,
-  armor damage and music. Use Left / Right to change a setting. Settings last
-  for the session. Each VS handicap sets that player’s starting health to 100,
-  75, 50 or 25 percent each round. The defaults are normal difficulty, first to
-  two rounds, 60 seconds, normal camera, four-button controls, armor damage
-  off and music on.
-- **Option → Extras** includes VS CPU, Practice and Motion Gallery. VS CPU and Practice let you
-  select both fighters and the arena. Practice shows startup frames and damage. Pause
-  and press I to change the dummy's guard. The dummy recovers health and armor after
-  two seconds without a hit. Practice has no timer or ring outs. In Motion Gallery
-  use the arrows to orbit or zoom, U / I to change motion, J to pause and K to change arena.
+- **1 Player** is the disc's tower. Choose a fighter with Left / Right, change costume with Up / Down and
+  confirm with Enter. On the map Left / Right picks the next room of the level: three, then four, then the
+  two bosses. After a win the map comes back, after a loss the game asks whether to continue. Score and
+  time carry forward.
+- **VS Play** lets both players pick at once. On a shared keyboard P1 uses A / D and V to lock in. P2 uses
+  Left / Right and the period key to lock in. Esc unlocks the picks. The match starts once both players
+  confirm, in the second player's home arena.
+- **Option** sets CPU level, rounds to win (2–4), time limit, view mode, VS handicap, music (D.J.), UNIT
+  BREAK, and the controls. Use Left / Right to change a setting; for the handicap Left is player 1 and
+  Right is player 2, 100, 75, 50 or 25 percent of the health. Settings last for the session, best time
+  and score are kept.
+- **Option → Extra** is this pak's own: **MULTI** is [multiplayer](#multiplayer), **CPU** and **TRAIN**
+  let you select both fighters and the arena against the computer or a dummy, **MOTION** shows every
+  motion. Training shows startup frames and damage. Pause and press I to change the dummy's guard. The
+  dummy recovers health and armor after two seconds without a hit, and there is no timer or ring out. In
+  the motion gallery use the arrows to orbit or zoom, U / I to change motion, J to pause and K to change
+  arena.
 
-1 Player and VS Play show eight rotating portraits and a 99-second selection timer.
-At zero the game accepts the current picks. Turn on **Option → Bonus Fighters**
-to add Zulu, Xtal and Neco to these modes. Extras always offers all eleven.
+1 Player and VS Play show the rotating portraits and a 99-second selection timer.
+At zero the game accepts the current picks. Turn on **Option → Bonus**
+to add Zulu, Xtal and Neco to these modes. Extra always offers all eleven.
 
 **View Mode** starts on Normal. Switch alternates the camera angle each round.
 Rolling moves around the action. Player looks over the first fighter’s shoulder.
@@ -92,13 +91,15 @@ forward, forward, punch. Release Up early for a short hop.
 On a touch screen the on-screen pad works in the menus and in fights. Its face buttons are
 numbered 1 through 4, START confirms and SELECT goes back.
 
-Press Enter to pause. U opens the move list, J restarts and Enter confirms a menu choice.
+Press Enter to pause. U opens the move list and Enter confirms a choice. A pause that lasts is seen from
+all around.
 At the end of a match, I replays the finish at half speed. Enter returns to the result.
 
 A standing guard stops high and mid attacks, a low guard stops low ones and ducks high ones, and
 throws go through a guard. Hits from behind, in the air or during the opponent's own attack hurt
 more. Each hit also costs balance. A fighter without balance falls, and gets up once it is back.
-With armor damage enabled, H, M and L wear off separately, and worn armor lets more damage through.
+Every part of the body wears on its own, as the small figures beside the health bars show, and a worn part
+lets more damage through. With **Unit Break** on, a part that is worn out flies off.
 
 A fighter who steps over the edge hangs on until the balance is back. One knocked over it in the
 air is out. A knockout, a ring out, or more health at time up wins a round. Hits score points based
@@ -106,7 +107,7 @@ on damage and combo length. Winning a round adds a bonus based on the time left.
 
 ## Multiplayer
 
-**Multiplayer** on the title screen has free-for-all for three or four, 2 vs 2 (players 1 and 3
+**Option → Extra → MULTI** has free-for-all for three or four, 2 vs 2 (players 1 and 3
 against 2 and 4) and 1 vs 1. The computer plays the empty places. On one device each player needs
 a gamepad; two can share a keyboard.
 
@@ -146,10 +147,11 @@ hit is taken. The steps of a fight are rewritten from the program, not emulated,
 differences are possible.
 
 Specific to this pak are the CPU opponent (it enters the disc's commands, but how it chooses them
-is not the disc's), the camera, menus, progression, HUD, scoring and audio cues, the third of the
-body that armor damage counts for, and the look and speed of WILD3's shots. Story endings and
-saves are not implemented. Some stage effects are missing, including palette cycling and the tile
-shuffle in arena 10.
+is not the disc's), the multiplayer pages and display, and the speed of WILD3's shots. The menus, the
+camera, the effects and the light of the arenas are written after what the disc's game shows, with its
+own pictures and sounds. Story endings, memory card saves and the disc's replays are not implemented,
+and the tile shuffle in arena 10 is missing. Where the birds, the long neck and the candles' fire of arenas
+6 and 7 are is set by eye.
 
 ## Development
 

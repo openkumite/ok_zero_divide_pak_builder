@@ -1,0 +1,260 @@
+//! The disc's own effects: where each animation plays, how each sound is played, and what a blow sets off. They move in
+//! the steps of the fight, but nothing in the fight depends on them.
+use anyhow::{Context, Result};
+use glam::{Vec2, Vec3};
+use kumite_sdk::{self as sdk, SoundFile, scene::Vertex};
+
+/// The animations of the disc's list.
+pub const SPARKS: u8 = 0;
+pub const CHIP: u8 = 1;
+pub const PUFF: u8 = 2;
+pub const BURST: u8 = 3;
+pub const GLOW: u8 = 4;
+pub const RAY: u8 = 5;
+pub const BLAST: u8 = 7;
+pub const BOLT: u8 = 8;
+pub const FLAME: u8 = 11;
+pub const FOAM: u8 = 12;
+const BIRD: u8 = 14;
+const NECK: u8 = 15;
+const FIRE: u8 = 16;
+/// One of the picture's lines in metres, and one of its columns: the disc draws 512 of them across the screen.
+const TALL: f32 = 0.018;
+const WIDE: f32 = TALL * 0.625;
+/// What a falling chip gains in a step.
+const WEIGHT: f32 = 0.011;
+/// The sprites a picture can hold.
+pub const MOST: usize = 160;
+
+#[derive(Clone, Copy)]
+pub struct Spark {
+    pub kind: u8,
+    pub age: u8,
+    pub place: Vec3,
+    /// Metres a step.
+    pub speed: Vec3,
+    pub size: f32,
+}
+impl Spark {
+    pub fn new(kind: u8, place: Vec3, speed: Vec3) -> Self {
+        Self { kind, age: 0, place, speed, size: 1. }
+    }
+    fn life(&self) -> u8 {
+        match self.kind {
+            SPARKS => 6,
+            CHIP => 24,
+            PUFF => 9,
+            BURST => 14,
+            GLOW | RAY => 16,
+            BOLT => 12,
+            FLAME => 31,
+            _ => 20,
+        }
+    }
+    fn step(&mut self) -> bool {
+        self.age += 1;
+        self.place += self.speed;
+        if self.kind == CHIP {
+            self.speed.y -= WEIGHT;
+            if self.place.y < 0.02 && self.speed.y < 0. {
+                self.speed *= Vec3::new(0.5, -0.4, 0.5);
+            }
+        }
+        self.age < self.life()
+    }
+}
+
+/// What lives in an arena, `ticks` into the round.
+pub fn scenery(arena: usize, ticks: u32) -> Vec<Spark> {
+    let seconds = ticks as f32 / 60.;
+    // Far sprites are as large as the disc's: one of the picture's lines each.
+    let far = |kind, age: u32, at: [f32; 3], distance: f32| Spark {
+        age: age as u8,
+        size: distance / 256. / TALL,
+        ..Spark::new(kind, Vec3::from(at), Vec3::ZERO)
+    };
+    // Around the ring, 0 behind it, to the left as time passes.
+    let round = |kind, age, degrees: f32, distance: f32, y| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        far(kind, age, [sin * distance, y, -cos * distance], distance)
+    };
+    match arena {
+        5 => {
+            let bird = |(n, degrees): (u32, f32)| {
+                let y = 17.5 + (seconds * 0.4 + n as f32 * 2.1).sin() * 1.5;
+                round(BIRD, (ticks / 2 + n * 11) % 34, degrees - seconds * 7.8, 60., y)
+            };
+            let birds = [(0, 40.), (1, 66.), (2, 150.), (3, 176.), (4, 205.), (5, 300.)].into_iter().map(bird);
+            birds.chain([round(NECK, ticks / 2 % 30, 90. - seconds * 2.65, 100., 1.7)]).collect()
+        }
+        6 => {
+            let fire = |(n, [x, z]): (u32, [f32; 2])| far(FIRE, (ticks / 2 + n * 5) % 12, [x, 11.3, z], 40.);
+            let corners = [[-1., -1.], [-1., 1.], [1., -1.], [1., 1.]].map(|c| c.map(|c: f32| c * 27.34));
+            (0..).zip(corners).map(fire).collect()
+        }
+        _ => vec![],
+    }
+}
+
+/// A unit torn off a fighter.
+#[derive(Clone, Copy)]
+pub struct Shard {
+    pub part: usize,
+    pub age: u8,
+    pub place: Vec3,
+    pub speed: Vec3,
+}
+
+#[derive(Clone, Default)]
+pub struct Effects {
+    pub sparks: Vec<Spark>,
+    /// Of each fighter the last one.
+    pub shards: [Option<Shard>; crate::player::MOST],
+    seed: u32,
+}
+impl Effects {
+    fn random(&mut self) -> f32 {
+        self.seed = self.seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        (self.seed >> 8) as f32 / (1 << 24) as f32
+    }
+    fn way(&mut self) -> Vec3 {
+        let turn = Vec2::from_angle(self.random() * std::f32::consts::TAU);
+        let up = self.random() * 1.4 - 0.5;
+        Vec3::new(turn.x, up, turn.y).normalize_or(Vec3::Y)
+    }
+    pub fn step(&mut self) {
+        self.sparks.retain_mut(Spark::step);
+        for shard in &mut self.shards {
+            if let Some(s) = shard {
+                s.age += 1;
+                s.place += s.speed;
+                s.speed.y -= WEIGHT;
+                if s.age > 45 {
+                    *shard = None;
+                }
+            }
+        }
+    }
+    pub fn add(&mut self, kind: u8, place: Vec3, speed: Vec3) {
+        if self.sparks.len() < MOST {
+            self.sparks.push(Spark::new(kind, place, speed));
+        }
+    }
+    pub fn hit(&mut self, at: Vec3, down: bool) {
+        for _ in 0..4 {
+            let way = self.way();
+            self.add(PUFF, at + way * 0.05, way * 0.045);
+        }
+        if down {
+            self.add(BURST, at, Vec3::ZERO);
+        }
+    }
+    pub fn guard(&mut self, at: Vec3) {
+        self.add(GLOW, at, Vec3::ZERO);
+        for _ in 0..3 {
+            let way = self.way();
+            self.add(CHIP, at, way * 0.07 + Vec3::Y * 0.03);
+        }
+    }
+    /// A unit flies off `who`, away from the blow.
+    pub fn tear(&mut self, who: usize, part: usize, at: Vec3, away: Vec2) {
+        self.add(BLAST, at, Vec3::ZERO);
+        let speed = Vec3::new(away.x * 0.05, 0.16, away.y * 0.05);
+        self.shards[who] = Some(Shard { part, age: 0, place: at, speed });
+    }
+    /// A broken unit loses sparks.
+    pub fn leak(&mut self, at: Vec3) {
+        let way = self.way() * 0.015;
+        self.add(CHIP, at, way);
+    }
+    /// The beaten one goes up in rays of light.
+    pub fn rays(&mut self, at: Vec3) {
+        for _ in 0..3 {
+            let [x, z] = [0; 2].map(|_| (self.random() - 0.5) * 2.2);
+            let speed = Vec3::Y * (0.12 + 0.1 * self.random());
+            self.add(RAY, at + Vec3::new(x, 0.2, z), speed);
+        }
+    }
+}
+
+/// How the sheet's pictures follow each other.
+pub struct Sheet {
+    kinds: Vec<Vec<[i16; 10]>>,
+}
+impl Sheet {
+    pub fn load() -> Result<Self> {
+        Self::parse(&crate::read("rules/effects.bin")?)
+    }
+    pub fn parse(data: &[u8]) -> Result<Self> {
+        let words: Vec<_> = data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        let mut rest = &words[..];
+        let mut kinds = vec![];
+        while let Some((&n, after)) = rest.split_first() {
+            let n = usize::try_from(n)?;
+            let frames = after.get(..n * 10).context("The effects are cut short")?;
+            kinds.push(frames.as_chunks().0.to_vec());
+            rest = &after[n * 10..];
+        }
+        anyhow::ensure!(kinds.len() == 17 && kinds.iter().all(|k| !k.is_empty()), "Effects are missing");
+        Ok(Self { kinds })
+    }
+    /// The squares of all sprites, those that cover and those that shine apart. `right` and `up` are the picture's.
+    pub fn quads(&self, sparks: &[Spark], mix: f32, right: Vec3, up: Vec3) -> [Vec<Vertex>; 2] {
+        let mut out = [vec![], vec![]];
+        for s in sparks {
+            let frames = &self.kinds[usize::from(s.kind)];
+            let [page, flags, x, y, w, h, u, v, uw, vh] = frames[usize::from(s.age) % frames.len()];
+            let (shines, color) = match flags >> 4 & 7 {
+                0 => (0, [1.; 4]),
+                1 => (0, [1., 1., 1., 0.5]),
+                3 => (1, [1.; 4]),
+                _ => (1, [0.25, 0.25, 0.25, 1.]),
+            };
+            let at = s.place - s.speed * (1. - mix);
+            let corner = |across: bool, down: bool| {
+                let part = |from: i16, size: i16, on: bool| f32::from(from + if on { size } else { 0 });
+                let pos = at + right * part(x, w, across) * WIDE * s.size - up * part(y, h, down) * TALL * s.size;
+                let uv = [
+                    (f32::from(page % 4) * 256. + part(u, uw, across)) / 1024.,
+                    (f32::from(page / 4) * 256. + part(v, vh, down)) / 1024.,
+                ];
+                Vertex { pos: pos.into(), uv, color, material: [1.; 4], normal: [0.; 4] }
+            };
+            out[shines].extend([corner(false, false), corner(true, false), corner(true, true), corner(false, true)]);
+        }
+        out
+    }
+}
+
+/// How the disc plays the sounds of blows and moves: a sample, its volume and its pitch.
+pub struct Sounds(Vec<[i16; 3]>);
+/// Those of blows; the moves name the ones from 7 on.
+pub const HIT: u8 = 0;
+pub const LOW: u8 = 1;
+pub const FELLED: u8 = 2;
+pub const GUARDED: u8 = 3;
+pub const GROUND: u8 = 6;
+impl Sounds {
+    pub fn load() -> Result<Self> {
+        Ok(Self::parse(&crate::read("rules/sounds.bin")?))
+    }
+    pub fn parse(data: &[u8]) -> Self {
+        let words: Vec<_> = data.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        Self(words.as_chunks().0.to_vec())
+    }
+    /// The file, how loud and how fast.
+    pub fn of(&self, id: u8) -> Option<(String, f32, f32)> {
+        let &[sample, volume, pitch] = self.0.get(usize::from(id))?;
+        let volume = if volume < 0 { 0.7 } else { f32::from(volume) / 16383. };
+        let speed = if pitch < 0 { 1. } else { f32::from(pitch) / 4096. * 44100. / rate(sample) };
+        Some((format!("sounds/effect_{sample:02}.flac"), volume, speed))
+    }
+    pub fn play(&self, id: u8) {
+        let Some((path, volume, speed)) = self.of(id) else { return };
+        sdk::sound_file(SoundFile { path: &format!("assets/{path}"), volume, speed, voice: None, loop_at: None });
+    }
+}
+/// Of the files that are played at another pitch than their own.
+fn rate(sample: i16) -> f32 {
+    if sample == 10 { 22050. } else { 16005. }
+}

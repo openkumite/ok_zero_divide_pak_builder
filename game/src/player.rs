@@ -6,7 +6,9 @@ use glam::Vec2;
 /// The most fighters in a match.
 pub const MOST: usize = 4;
 pub const FULL: i32 = 208;
-pub const ARMOR: u8 = 127;
+/// Of each part of the body, and how many parts the diagrams can tell apart.
+pub const ARMOR: u8 = 120;
+pub const PARTS: usize = 16;
 /// Half the ring's side.
 pub const EDGE: f32 = 3000. * UNIT;
 const TURN: i32 = 4096;
@@ -55,8 +57,9 @@ pub struct Player {
     pub mirrored: bool,
     pub hp: i32,
     pub balance: i32,
-    pub armor: [u8; 3],
-    pub fracture: u8,
+    pub armor: [u8; PARTS],
+    /// The part hit last, and the steps its picture still blinks.
+    pub flash: (usize, u8),
     pub trailing_hp: i32,
     pub id: u16,
     pub before: u16,
@@ -122,8 +125,8 @@ impl Player {
             mirrored: pos.x > at.x,
             hp: FULL,
             balance: FULL,
-            armor: [ARMOR; 3],
-            fracture: 0,
+            armor: [ARMOR; PARTS],
+            flash: (0, 0),
             trailing_hp: FULL,
             id: IDLE,
             before: IDLE,

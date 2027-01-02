@@ -1,7 +1,7 @@
-//! The screen uses a 960 x 540 safe area. The arena fills the display.
+//! The disc's screens are 512 x 240 in the middle of the display, at 4:3. What it did not have uses a 960 x 540 area.
 use crate::{
-    Divide, MENU, NAMES, Page,
-    fight::{Fight, Mode, Phase, Response, Snapshot},
+    Divide, NAMES, Page,
+    fight::{self, Fight, Mode, Phase, Response, Snapshot},
     party::{self, Party, Rule, Way},
     player::{FULL, Ledge},
     rules::Rules,
@@ -16,6 +16,33 @@ const CYAN: Color = [88, 222, 255, 255];
 const NAVY: Color = [6, 17, 34, 243];
 const FAINT: Color = [151, 185, 206, 255];
 const DARK: Color = [4, 11, 22, 255];
+/// The pictures' numbers; `open` loads them.
+/// The ticks of the title's opening, and when its quarters have met.
+pub const OPENING: u32 = JOINED + 27;
+const JOINED: u32 = 114;
+pub mod picture {
+    /// The title's three pictures in negative, then overexposed.
+    pub const NEGATIVE: u32 = 60;
+    pub const BLUE: u32 = 5;
+    pub const WIDE: u32 = 6;
+    pub const SET: u32 = 7;
+    pub const DRAW: u32 = 8;
+    pub const RED: u32 = 9;
+    pub const WINNER: u32 = 39;
+    pub const GREEN: u32 = 40;
+    pub const RUST: u32 = 41;
+    pub const PLAIN: u32 = 42;
+    pub const GOLD: u32 = 43;
+    pub const WIDE_RED: u32 = 44;
+    pub const WIDE_GREEN: u32 = 45;
+    pub const WIDE_GOLD: u32 = 46;
+    pub const KO: u32 = 47;
+    pub const SILVER: u32 = 48;
+    pub const STONE: u32 = 49;
+    /// The state of each of two fighters.
+    pub const UNITS: u32 = 52;
+}
+use picture as pic;
 /// The four players'.
 const SEATS: [Color; 4] = [CYAN, GOLD, [131, 240, 122, 255], [255, 138, 196, 255]];
 
@@ -23,10 +50,97 @@ struct Canvas {
     scale: f32,
     x: f32,
     y: f32,
+    /// The disc's picture: where it starts and how large one of its dots is.
+    corner: [f32; 2],
+    dot: [f32; 2],
     list: Vec<Draw>,
 }
+/// What is not chosen.
+const DIM: Color = [74, 74, 84, 255];
+const FULL_TINT: Color = [255; 4];
 
 impl Canvas {
+    fn spot(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let ([cx, cy], [dx, dy]) = (self.corner, self.dot);
+        [cx + x * dx, cy + y * dy, w * dx, h * dy]
+    }
+    /// The whole display in the disc's dots.
+    fn whole(&self) -> [f32; 4] {
+        let [x, y, w, h] = self.screen();
+        let ([cx, cy], [dx, dy]) = (self.corner, self.dot);
+        let [left, top] = [self.x + x * self.scale, self.y + y * self.scale];
+        [(left - cx) / dx, (top - cy) / dy, w * self.scale / dx, h * self.scale / dy]
+    }
+    fn fill(&mut self, at: [f32; 4], color: Color) {
+        self.list.push(Draw::Rect { at: self.spot(at), round: 0., color });
+    }
+    fn piece(&mut self, texture: u32, src: [f32; 4], at: [f32; 4], tint: Color) {
+        self.list.push(Draw::Image { texture, at: self.spot(at), from: src.map(|v| v / 256.), tint });
+    }
+    fn frame(&mut self, [x, y, w, h]: [f32; 4], color: Color) {
+        for side in [[x, y, w, 1.], [x, y + h - 1., w, 1.], [x, y, 1., h], [x + w - 1., y, 1., h]] {
+            self.fill(side, color);
+        }
+    }
+    /// The font of 8 x 16.
+    fn font(&mut self, texture: u32, x: f32, y: f32, text: &str, tint: Color) {
+        for (i, b) in text.bytes().enumerate().filter(|(_, b)| (33..=95).contains(b)) {
+            let src = [f32::from(b % 32) * 8., f32::from(b / 32) * 16., 8., 16.];
+            self.piece(texture, src, [x + i as f32 * 8., y, 8., 16.], tint);
+        }
+    }
+    /// The font of 16 x 16.
+    fn big(&mut self, texture: u32, x: f32, y: f32, text: &str, tint: Color) {
+        for (i, b) in text.bytes().enumerate().filter(|(_, b)| (33..=95).contains(b)) {
+            let src = [f32::from(b % 16) * 16., f32::from(b / 16 - 2) * 16., 16., 16.];
+            self.piece(texture, src, [x + i as f32 * 16., y, 16., 16.], tint);
+        }
+    }
+    /// The font of 8 x 8, its letters `step` apart.
+    fn small(&mut self, texture: u32, x: f32, y: f32, text: &str, step: f32, tint: Color) {
+        for (i, b) in text.bytes().enumerate().filter(|(_, b)| (33..=95).contains(b)) {
+            let src = [f32::from(b % 32) * 8., 40. + f32::from(b / 32) * 8., 8., 8.];
+            self.piece(texture, src, [x + i as f32 * step, y, 8., 8.], tint);
+        }
+    }
+    fn emblem(&mut self, id: usize, x: f32, y: f32, alpha: u8) {
+        let tint = [255, 255, 255, alpha];
+        if id < crate::STANDARD {
+            let cell = [0, 1, 2, 3, 4, 7, 6, 5][id];
+            let src = [40. * (cell % 6) as f32, 64. + 24. * (cell / 6) as f32, 40., 24.];
+            self.piece(30 + id as u32, src, [x - 20., y - 12., 40., 24.], tint);
+        } else {
+            self.small(pic::PLAIN, x - 4. * NAMES[id].len() as f32, y - 4., NAMES[id], 8., tint);
+        }
+    }
+    /// A grey box of choices.
+    fn menu(&mut self, items: &[&str], chosen: usize) {
+        let h = 13. + 16. * items.len() as f32;
+        let wide = items.iter().map(|t| t.len()).max().unwrap_or(0) as f32 * 16. + 27.;
+        let (x, y) = (252. - wide * 0.5, 97.);
+        self.fill([x, y, wide, h], [112, 112, 112, 255]);
+        self.fill([x + 2., y + 2., wide - 2., h - 2.], [56, 56, 56, 255]);
+        self.fill([x + 4., y + 4., wide - 8., h - 8.], [0, 0, 0, 255]);
+        for (i, text) in items.iter().enumerate() {
+            let tint = if i == chosen { FULL_TINT } else { [112, 112, 112, 255] };
+            self.big(pic::WIDE, 252. - 8. * text.len() as f32, y + 6.5 + 16. * i as f32, text, tint);
+        }
+    }
+    /// The choices of a pause: the same letters, half as wide.
+    fn pause(&mut self, items: &[&str], chosen: usize, lit: bool) {
+        let wide = items.iter().map(|t| t.len()).max().unwrap_or(0) as f32 * 9. + 19.;
+        self.fill([256. - wide * 0.5, 81., wide, 4. + 16. * items.len() as f32], [0, 0, 0, 255]);
+        let title = lit.then_some((pic::WIDE_GOLD, 64., "PAUSE", FULL_TINT));
+        let rows = items.iter().enumerate().map(|(i, text)| {
+            (pic::WIDE, 84. + 16. * i as f32, *text, if i == chosen { FULL_TINT } else { [112, 112, 112, 255] })
+        });
+        for (font, y, text, tint) in title.into_iter().chain(rows) {
+            for (i, b) in text.bytes().enumerate().filter(|(_, b)| (33..=95).contains(b)) {
+                let src = [f32::from(b % 16) * 16., f32::from(b / 16 - 2) * 16., 16., 16.];
+                self.piece(font, src, [256.5 - 4.5 * text.len() as f32 + 9. * i as f32, y, 8., 16.], tint);
+            }
+        }
+    }
     fn at(&self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
         [self.x + x * self.scale, self.y + y * self.scale, w * self.scale, h * self.scale]
     }
@@ -81,19 +195,6 @@ impl Canvas {
         self.text(30., y + 33., 25., left, WHITE, Align::Left);
         self.text(930., y + 33., 18., right, GOLD, Align::Right);
     }
-    fn choices(&mut self, x: f32, y: f32, items: &[&str], selected: usize) {
-        for (i, item) in items.iter().enumerate() {
-            let y = y + 49. * i as f32;
-            let on = i == selected;
-            let (fg, bg) = if on { (DARK, GOLD) } else { (WHITE, NAVY) };
-            self.ribbon([x, y, 305., 42.], 11., bg);
-            self.ribbon([x - 9., y, 5., 42.], 11., if on { GOLD } else { CYAN });
-            self.text(x + 25., y + 21., 21., *item, fg, Align::Left);
-            if on {
-                self.text(x + 285., y + 21., 21., ">", fg, Align::Right);
-            }
-        }
-    }
     fn sprite(&mut self, texture: u32, src: [f32; 4], dest: [f32; 4], tint: Color) {
         self.list.push(Draw::Image { texture, at: self.at(dest), from: src.map(|v| v / 256.), tint });
     }
@@ -115,198 +216,245 @@ impl Canvas {
             );
         }
     }
-    fn crest(&mut self, id: usize, x: f32, y: f32, w: f32) {
-        if id < crate::STANDARD {
-            let cell = [0, 1, 2, 3, 4, 7, 6, 5][id];
-            self.sprite(
-                30 + id as u32,
-                [40. * (cell % 6) as f32, 64. + 24. * (cell / 6) as f32, 40., 24.],
-                [x - w * 0.5, y - w * 0.3, w, w * 0.6],
-                [255; 4],
-            );
-        } else {
-            self.letters(x, y, NAMES[id], [w / 4., w * 0.3], false, WHITE);
-        }
-    }
-    fn option_line(&mut self, y: f32, text: &str, on: bool, clock: u32) {
-        let pulse = 231. + 24. * (clock as f32 * 0.105).cos();
-        let tint = if on { [pulse as u8, pulse as u8, 255, 255] } else { [120, 135, 178, 214] };
-        self.letters(480., y + 2., text, [17., 30.], false, [0, 0, 0, 255]);
-        self.letters(480., y, text, [17., 30.], false, tint);
-    }
-    fn title(&mut self, g: &Divide) {
+    fn board(&mut self) {
         self.rect(self.screen(), [0, 0, 0, 255]);
-        self.image(2, self.screen());
-        if g.page == Page::Options {
-            self.sprite(4, [0., 0., 256., 24.], [210., 29., 540., 51.], [255; 4]);
-            self.rect([205., 90., 550., 385.], [0, 0, 0, 162]);
-            for (i, name) in crate::settings::ITEMS.iter().enumerate() {
-                let y = 108. + i as f32 * 31.;
-                let on = g.option == i;
-                let val = g.options.value(i);
-                let tint = if on { [255; 4] } else { [134, 152, 195, 220] };
-                if val.is_empty() {
-                    self.letters(480., y, name, [14., 26.], false, tint);
-                } else {
-                    self.letters(464. - name.len() as f32 * 7., y, name, [14., 26.], false, tint);
-                    self.letters(500. + val.len() as f32 * 7., y, &val, [14., 26.], false, tint);
-                }
-                if on {
-                    self.letters(246., y, ">", [16., 25.], false, WHITE);
-                    self.letters(714., y, "<", [16., 25.], false, WHITE);
-                }
-            }
-            self.letters(480., 501., "LEFT / RIGHT   CHANGE       SELECT / ESC   BACK", [10., 17.], false, WHITE);
+        self.piece(2, [0., 0., 256., 256.], self.whole(), [95, 95, 95, 255]);
+    }
+    /// The title comes over a screen of digits in four quarters, as its own grey negative, and lights up.
+    fn opening(&mut self, t: u32) {
+        let [sx, sy, sw, sh] = self.whole();
+        self.rect(self.screen(), [0, 0, 0, 255]);
+        if t >= JOINED + 25 {
             return;
         }
-        self.image(1, [192., -19., 576., 396.]);
-        self.sprite(38, [0., 224., 181., 16.], [317., 344., 326., 26.], [255; 4]);
-        if g.page == Page::Title {
-            for (i, item) in crate::FRONT.iter().enumerate() {
-                self.option_line(392. + 38. * i as f32, item, g.front == i, g.clock);
+        let light = (t as f32 / 72.).min(1.);
+        let mut seed = t;
+        for row in 0..18 {
+            for col in (sx / 14.).floor() as i32..((sx + sw) / 14.).ceil() as i32 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                let color = if seed >> 16 & 31 == 0 { [90., 255., 150.] } else { [45., 112., 66.] };
+                let [r, g, b] = color.map(|c| (c * light) as u8);
+                let digit = (seed >> 22) % 10;
+                self.small(pic::PLAIN, 5. + 14. * col as f32, 14. * row as f32, &digit.to_string(), 8., [r, g, b, 255]);
             }
-        } else {
-            for (i, &mode) in crate::EXTRAS.iter().enumerate() {
-                self.option_line(392. + 38. * i as f32, MENU[mode], g.extra == i, g.clock);
+        }
+        if t < JOINED - 42 {
+            return;
+        }
+        let apart = if t < JOINED { 100. * 0.5f32.powf((t + 45 - JOINED) as f32 / 8.3) } else { 0. };
+        // The last set is overexposed.
+        let (set, grey) = match t.saturating_sub(JOINED) {
+            n @ 0..=8 => (pic::NEGATIVE, 56 + 16 * n as u8),
+            _ => (pic::NEGATIVE + 3, 255),
+        };
+        for (x, left, right) in [(-apart, sx, 256.), (apart, 256., sx + sw)] {
+            for (y, top, bottom) in [(-apart, sy, 120.), (apart, 120., sy + sh)] {
+                for (n, src, at) in [
+                    (0, [0., 0., 256., 256.], [sx, sy, sw, sh]),
+                    (1, [0., 0., 256., 256.], [128., 0., 256., 176.]),
+                    (2, [0., 224., 181., 16.], [166., 160., 181., 16.]),
+                ] {
+                    let (x0, x1) = (at[0].max(left), (at[0] + at[2]).min(right));
+                    let (y0, y1) = (at[1].max(top), (at[1] + at[3]).min(bottom));
+                    let (u, v) = (src[2] / at[2], src[3] / at[3]);
+                    let part = [src[0] + (x0 - at[0]) * u, src[1] + (y0 - at[1]) * v, (x1 - x0) * u, (y1 - y0) * v];
+                    self.piece(set + n, part, [x0 + x, y0 + y, x1 - x0, y1 - y0], [grey, grey, grey, 255]);
+                }
             }
         }
     }
-    fn circuit(&mut self, dest: [f32; 4]) {
-        let [x, y, w, h] = dest;
-        self.rect(dest, [0, 0, 0, 255]);
-        let w = (x + w).min(960.) - x.max(0.);
-        let h = (y + h).min(540.) - y.max(0.);
-        let x = x.max(0.);
-        let y = y.max(0.);
-        self.list.push(Draw::Image {
-            texture: 3,
-            at: self.at([x, y, w, h]),
-            from: [x / 960., y / 540., w / 960., h / 540.],
-            tint: [255; 4],
-        });
+    fn title(&mut self, g: &Divide) {
+        if g.opening < OPENING {
+            self.opening(g.opening);
+            return;
+        }
+        self.board();
+        self.piece(1, [0., 0., 256., 256.], [128., 0., 256., 176.], FULL_TINT);
+        self.piece(38, [0., 224., 181., 16.], [166., 160., 181., 16.], FULL_TINT);
+        for (i, item) in crate::FRONT.iter().enumerate() {
+            let tint = if g.front == i { FULL_TINT } else { DIM };
+            self.font(pic::BLUE, 228., 180. + 16. * i as f32, item, tint);
+        }
+    }
+    fn options(&mut self, g: &Divide) {
+        self.board();
+        self.piece(4, [0., 0., 256., 24.], [129., 16., 256., 24.], FULL_TINT);
+        for (i, name) in crate::settings::ITEMS.iter().enumerate() {
+            let y = 45. + 15. * i as f32;
+            let tint = if g.option == i { FULL_TINT } else { DIM };
+            self.font(pic::BLUE, 252. - 8. * name.len() as f32, y, name, tint);
+            let (items, chosen): (&[&str], _) = match i {
+                crate::settings::RECORD => (&["TIME", "SCORE"], g.shown),
+                crate::settings::EXTRA => (&crate::EXTRAS, g.extra),
+                _ => {
+                    self.font(pic::BLUE, 260., y, &g.options.value(i), tint);
+                    continue;
+                }
+            };
+            let mut x = 260.;
+            for (n, item) in items.iter().enumerate() {
+                self.font(pic::BLUE, x, y, item, if g.option == i && n == chosen { FULL_TINT } else { DIM });
+                x += 8. * (item.len() + 1) as f32;
+            }
+        }
+        let best = if g.shown == 0 {
+            format!("BEST TIME {}", seconds(g.saved.time))
+        } else {
+            format!("BEST SCORE {}", g.saved.score)
+        };
+        self.font(pic::RUST, 16., 213., &best, FULL_TINT);
+        self.small(pic::PLAIN, 196., 220., "@:ENTER  [:EXIT", 8., FULL_TINT);
+        self.font(pic::GREEN, 388., 196., &format!("SAVE COUNT {:03}", g.saved.count % 1000), FULL_TINT);
+        let t = g.saved.played;
+        let text = format!("PLAY TIME {:03}:{:02}'{:02}", t / 3600 % 1000, t / 60 % 60, t % 60);
+        self.font(pic::GREEN, 348., 213., &text, FULL_TINT);
+    }
+    /// The circuit runs on past the disc's picture.
+    fn circuit(&mut self, [x, y, w, h]: [f32; 4]) {
+        self.fill([x, y, w, h], [0, 0, 0, 255]);
+        let (right, bottom) = (x + w, y + h);
+        let mut top = (y / 256.).floor() * 256.;
+        while top < bottom {
+            let mut left = (x / 256.).floor() * 256.;
+            while left < right {
+                let (x0, y0) = (left.max(x), top.max(y));
+                let (w, h) = ((left + 256.).min(right) - x0, (top + 256.).min(bottom) - y0);
+                self.piece(3, [x0 - left, y0 - top, w, h], [x0, y0, w, h], FULL_TINT);
+                left += 256.;
+            }
+            top += 256.;
+        }
     }
     fn select(&mut self, g: &Divide, side: usize) {
         let duel = g.page == Page::Duel;
-        // The two windows cut through the circuit board to the live models.
-        let [sx, sy, sw, sh] = self.screen();
-        for box_ in [
-            [sx, sy, sw, 86. - sy],
-            [sx, 326., sw, sh + sy - 326.],
-            [sx, 86., 55. - sx, 240.],
-            [415., 86., if duel { 130. } else { sw + sx - 415. }, 240.],
-            [905., 86., sw + sx - 905., 240.],
-        ] {
-            self.circuit(box_);
+        let windows = if duel { 2 } else { 1 };
+        // The windows cut through the circuit to the live models.
+        let [sx, sy, sw, sh] = self.whole();
+        let end = if duel { 308. } else { sx + sw };
+        self.circuit([sx, sy, sw, 40. - sy]);
+        self.circuit([sx, 155., sw, sh + sy - 155.]);
+        self.circuit([sx, 40., 28. - sx, 115.]);
+        self.circuit([204., 40., end - 204., 115.]);
+        if duel {
+            self.circuit([484., 40., sw + sx - 484., 115.]);
         }
-        self.letters(480., 45., "PLAYER SELECT", [26., 27.], true, WHITE);
-        for i in 0..if duel { 2 } else { 1 } {
-            let x = 55. + 490. * i as f32;
+        self.big(pic::WIDE, 152., 16., "PLAYER SELECT", FULL_TINT);
+        for i in 0..windows {
             let player = if duel { i } else { side };
-            let p = g.picks[player];
-            let tint = if player == 0 { WHITE } else { [255, 141, 81, 255] };
-            let tag = if player == 0 {
-                "1P"
-            } else if duel {
-                "2P"
-            } else {
-                "CPU"
-            };
-            self.letters(if i == 0 { x + 38. } else { x + 322. }, 60., tag, [23., 23.], true, tint);
-            let c = if g.locked[player] { GOLD } else { [164, 178, 211, 255] };
-            for line in
-                [[x - 2., 84., 364., 2.], [x - 2., 326., 364., 2.], [x - 2., 86., 2., 240.], [x + 360., 86., 2., 240.]]
-            {
-                self.rect(line, c);
-            }
-            let name = NAMES[p.id];
-            self.rect([x, 86., 22. + 20. * name.len() as f32, 34.], [0, 0, 0, 138]);
-            self.letters(x + 12. + 10. * name.len() as f32, 104., name, [20., 20.], true, [94, 255, 116, 255]);
-            if g.locked[player] {
-                self.letters(x + 303., 305., "READY", [15., 22.], false, GOLD);
-            } else if p.costume == 1 {
-                self.letters(x + 304., 305., "2P COLOR", [12., 20.], false, WHITE);
+            let (x, p) = (28. + 280. * i as f32, g.picks[player]);
+            self.frame([x, 40., 176., 115.], [190, 190, 190, 255]);
+            self.frame([x + 1., 41., 174., 113.], [120, 120, 120, 255]);
+            let (font, tag) = if player == 0 { (pic::WIDE, "1P") } else { (pic::WIDE_RED, "2P") };
+            self.big(font, if i == 0 { 32. } else { 452. }, 24., tag, FULL_TINT);
+            self.big(pic::WIDE_GREEN, x + 4., 42., NAMES[p.id], FULL_TINT);
+            if p.costume == 1 {
+                self.small(pic::PLAIN, x + 108., 144., "2P COLOR", 8., FULL_TINT);
             }
         }
         if duel {
-            self.letters(480., 193., "VS", [37., 33.], true, WHITE);
-        } else {
-            let pick = g.picks[side];
-            self.crest(pick.id, 709., 176., 145.);
-            self.letters(709., 254., MENU[g.cursor], [15., 24.], false, WHITE);
-            self.letters(709., 293., "UP / DOWN   COLOR", [11., 17.], false, FAINT);
+            for (n, src) in [[224., 192.], [128., 192.]].into_iter().enumerate() {
+                let at = [224. + 32. * n as f32, 80., 32., 32.];
+                self.piece(pic::SILVER, [src[0], src[1], 32., 32.], at, FULL_TINT);
+            }
         }
-        if duel || g.cursor == 0 {
+        // The choices leave, then the data of the chosen come.
+        let gone = (g.chosen as f32 / 30.).min(1.);
+        if gone == 1. {
+            for (i, pick) in g.picks.iter().enumerate().take(windows) {
+                let x = 24. + 280. * i as f32;
+                self.fill([x, 168., 185., 45.], [22, 24, 30, 255]);
+                self.frame([x, 168., 185., 45.], if i == 0 { [0, 0, 130, 255] } else { [130, 0, 0, 255] });
+                let [kind, main, second, units] = crate::DATA[pick.id];
+                let lines = [(5., "TYPE:", kind), (5., "MAIN:", main), (6., "SUB:", second), (4., "N.O.U:", units)];
+                for (n, (indent, name, value)) in lines.into_iter().enumerate() {
+                    let at = [x + 8. + 7. * indent, 172. + 8. * n as f32];
+                    self.small(pic::GREEN, at[0], at[1], &format!("{name}{value}"), 7., FULL_TINT);
+                }
+            }
+            return;
+        }
+        if duel || g.arcade() {
             let left = crate::SELECT_TICKS.saturating_sub(g.clock);
-            self.letters(
-                480.,
-                291.,
-                &format!("{:02}", left.div_ceil(60)),
-                [27., 27.],
-                true,
-                if left < 600 { GOLD } else { WHITE },
-            );
+            self.big(pic::WIDE, 232., 127., &format!("{:02}", left / 60), FULL_TINT);
+            self.small(pic::PLAIN, 265., 135., &format!("{:02}", left % 60 * 100 / 60), 7., FULL_TINT);
+        } else {
+            self.font(pic::BLUE, 262., 88., g.label(), FULL_TINT);
         }
         let count = g.roster();
-        let width = 888. / count as f32;
+        let pitch = 480. / count as f32;
+        let size = (1. - gone) * (g.entered as f32 / 42.).min(1.);
         for i in 0..count {
-            let center = 36. + (i as f32 + 0.5) * width;
-            let x = center - width * 0.5 + 3.;
-            let a = g.picks[side].id == i;
-            let b = duel && g.picks[1].id == i;
-            let frame = if a {
-                [65, 124, 255, 255]
-            } else if b {
-                [255, 96, 52, 255]
-            } else {
-                [66, 71, 81, 255]
-            };
-            self.rect([x, 349., width - 6., 102.], frame);
-            self.rect(
-                [x + 2., 351., width - 10., 98.],
-                if i >= crate::STANDARD { [72, 85, 109, 255] } else { [11, 14, 23, 255] },
-            );
-            let w = (width - 8.).min(104.);
-            self.image(11 + i as u32, [center - w * 0.5, 400. - w * 0.42, w, w * 0.84]);
-            if a {
-                self.rect([x, 349., width - 6., 102.], [15, 52, 251, 68]);
+            let w = (pitch - 4.) * size;
+            let (x, h) = (16. + pitch * i as f32 + (pitch - 4. - w) * 0.5, 46. * size);
+            let y = 183. - h * 0.5;
+            self.piece(pic::STONE, [0., 0., 128., 128.], [x, y, w, h], [150, 150, 150, 255]);
+            self.piece(11 + i as u32, [0., 0., 256., 256.], [x, y, w, h], FULL_TINT);
+            let (a, b) = (g.picks[if duel { 0 } else { side }].id == i, duel && g.picks[1].id == i);
+            let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]].map(|[x, y]| self.spot([x, y, 0., 0.]));
+            let blink = if (g.clock / 8).is_multiple_of(2) { 255 } else { 120 };
+            for (on, skip, color) in [(a, 2, [20, 30, 255, 120]), (b, 0, [255, 40, 10, 120])] {
+                if on {
+                    let three = (0..4).filter(|n| *n != skip).map(|n| [corners[n][0], corners[n][1]]).collect();
+                    self.list.push(Draw::Polygon { corners: three, color });
+                    self.frame([x, y, w, h], [color[0], color[1], color[2], blink]);
+                }
             }
-            if b {
-                self.rect([x, 349., width - 6., 102.], [239, 35, 25, 75]);
-                self.rect([x, 445., width - 6., 6.], [255, 96, 52, 255]);
-            }
-            self.crest(i, center, 483., width * 0.75);
+            self.emblem(i, x + w * 0.5, 220., (size * 2. * 255.).min(255.) as u8);
         }
     }
-    fn briefing(&mut self, g: &Divide) {
-        self.rect(self.screen(), [0, 14, 77, 175]);
-        self.letters(480., 70., "ARCADE ROUTE", [28., 30.], true, WHITE);
-        for (i, p) in g.picks.iter().enumerate() {
-            let x = 165. + 630. * i as f32;
-            self.rect([x - 105., 144., 210., 230.], [3, 11, 28, 217]);
-            self.image(11 + p.id as u32, [x - 99., 150., 198., 165.]);
-            self.letters(x, 344., NAMES[p.id], [22., 24.], true, WHITE);
+    /// The tower's map. Its solids are behind this.
+    fn map(&mut self, g: &Divide, wire: &[[Vec2; 2]]) {
+        let [sx, sy, sw, sh] = self.whole();
+        for (i, line) in wire.iter().enumerate().filter(|_| g.clock >= 22) {
+            let color = if i < wire.len() / 2 { [112, 112, 112, 255] } else { [210, 210, 210, 255] };
+            let ends = line.map(|p| self.spot([p.x, p.y, 0., 0.])).map(|[x, y, ..]| [x, y]);
+            self.list.push(Draw::Line { ends, width: self.dot[1] * 0.8, color });
         }
-        self.letters(480., 175., &format!("STAGE {:02}", g.bout + 1), [18., 26.], true, GOLD);
-        self.letters(480., 248., "VS", [37., 40.], true, WHITE);
-        self.letters(480., 333., &format!("SCORE {:07}", g.arcade_score), [13., 23.], false, WHITE);
-        self.rect([120., 438., 720., 3.], FAINT);
-        for k in 0..crate::STAGES {
-            let x = 120. + k as f32 * 80.;
-            let color = if k == g.bout {
-                GOLD
-            } else if k < g.bout {
-                CYAN
-            } else {
-                FAINT
-            };
-            let r = if k == g.bout { 20. + 3. * (g.clock as f32 * 0.12).sin() } else { 14. };
-            self.list.push(Draw::Polygon {
-                corners: [[x - r, 439.], [x, 439. - r], [x + r, 439.], [x, 439. + r]]
-                    .map(|[a, b]| [self.x + a * self.scale, self.y + b * self.scale])
-                    .to_vec(),
-                color,
-            });
-            self.letters(x, 483., &format!("{:02}", k + 1), [12., 19.], false, color);
+        let text = |s: &mut Self, x: f32, y: f32, t: &str| s.small(pic::PLAIN, x, y, t, 8., FULL_TINT);
+        let right = |s: &mut Self, x: f32, y: f32, t: String| text(s, x - 8. * t.len() as f32, y, &t);
+        text(self, 32., 104., "TIME");
+        right(self, 105., 112., clock(g.arcade_time));
+        text(self, 32., 120., "SCORE");
+        right(self, 105., 128., g.arcade_score.to_string());
+        for (n, (name, value)) in ["WIN", "LOSE", "CONTINUE"].into_iter().zip(g.tally).enumerate() {
+            let y = 180. + 12. * n as f32;
+            text(self, 128., y, name);
+            right(self, 230., y, value.to_string());
+        }
+        for (x, y, name) in [
+            (328., 44., "LEVEL 4"),
+            (328., 90., "LEVEL 3"),
+            (432., 124., "LEVEL 2"),
+            (376., 168., "LEVEL 1"),
+            (330., 204., "I/O PORT"),
+        ] {
+            text(self, x, y, name);
+        }
+        let boxes = [(24., 144., pic::WIDE), (392., 16., pic::WIDE_RED)];
+        for ((x, y, font), id) in boxes.into_iter().zip([g.picks[0].id, g.foe()]) {
+            self.fill([x, y, 96., 80.], [0, 0, 0, 255]);
+            self.piece(3, [0., 0., 96., 80.], [x, y, 96., 80.], FULL_TINT);
+            self.piece(11 + id as u32, [0., 0., 256., 256.], [x, y, 96., 80.], FULL_TINT);
+            self.big(font, x, y + 64., NAMES[id], FULL_TINT);
+        }
+        let (level, first, _) = crate::floor(g.beaten);
+        self.font(pic::GREEN, 416., 184., &format!("LEVEL {}", level + 1), FULL_TINT);
+        let room = char::from(b'A' + (g.room - first) as u8);
+        self.font(pic::GREEN, 416., 202., &format!("ROOM  {room}"), FULL_TINT);
+        // The picture opens from a line and closes to one.
+        let open = (g.clock as f32 / 14.).min(1.) * (1. - (g.chosen as f32 / 14.).min(1.));
+        let h = (1. - open) * sh * 0.5;
+        self.fill([sx, sy, sw, h], [0, 0, 0, 255]);
+        self.fill([sx, sy + sh - h, sw, h], [0, 0, 0, 255]);
+        // It comes on as a tube does: a line, then the picture.
+        if g.clock < 16 {
+            let t = g.clock as f32;
+            let w = sw * ((t + 1.) / 9.).min(1.);
+            let h = (sh * (t - 7.) / 8.).max(4.);
+            let (x, y) = (sx + (sw - w) * 0.5, sy + (sh - h) * 0.5);
+            for at in [[sx, sy, sw, y - sy], [sx, y + h, sw, y - sy], [sx, y, x - sx, h], [x + w, y, x - sx, h]] {
+                self.fill(at, [0, 0, 0, 255]);
+            }
         }
     }
     fn guide(&mut self, f: &Fight, classic: bool) {
@@ -356,138 +504,65 @@ impl Canvas {
         if many {
             self.panels(&g.party, f);
         }
-        for (i, p) in f.players.iter().enumerate().filter(|_| !many) {
-            let left = i == 0;
-            let dir = if left { 1. } else { -1. };
-            let color = if left { CYAN } else { GOLD };
-            let x = if left { 87. } else { 528. };
-            let width = 345.;
-            self.rect([x - 3., 23., width + 6., 22.], DARK);
-            self.rect([x - 2., 24., width + 4., 20.], [213, 217, 189, 255]);
-            self.rect([x, 26., width, 16.], [55, 25, 35, 255]);
-            let trail = width * p.trailing_hp.max(0) as f32 / FULL as f32;
-            let hp = width * p.hp.max(0) as f32 / FULL as f32;
-            if trail > hp {
-                self.rect([if left { x + width - trail } else { x }, 26., trail, 16.], [233, 83, 40, 255]);
-            }
-            if hp > 0. {
-                let start = if left { x + width - hp } else { x };
-                let colors = if p.hp > FULL / 5 {
-                    [[255, 249, 161, 255], [255, 198, 37, 255], [193, 117, 15, 255], [115, 61, 13, 255]]
-                } else {
-                    [[255, 195, 121, 255], [255, 97, 54, 255], [187, 28, 17, 255], [85, 18, 16, 255]]
-                };
-                for (j, shade) in colors.into_iter().enumerate() {
-                    self.rect([start, 26. + j as f32 * 4., hp, 4.], shade);
-                }
-            }
-            self.crest(p.fighter, if left { 43. } else { 917. }, 51., 68.);
-            let edge = if left { x } else { x + width };
-            let align = if left { Align::Left } else { Align::Right };
-            for k in 0..f.goal {
-                let at = if left { x + width - 17. - k as f32 * 19. } else { x + k as f32 * 19. };
-                self.ribbon([at, 50., 13., 11.], 3. * dir, if k < f.wins[i] { GOLD } else { [160, 175, 196, 235] });
-            }
-            if f.mode != Mode::Practice {
-                self.rect([if left { x } else { x + width - 108. }, 46., 108., 20.], [0, 0, 0, 163]);
-                self.letters(edge + dir * 54., 56., &format!("{:08}", f.score[i]), [12., 16.], false, WHITE);
-            }
-            if f.armor {
-                for (zone, n) in p.armor.into_iter().enumerate() {
-                    let at = x + (if left { 110. } else { 96. }) + zone as f32 * 46.;
-                    self.letters(at + 7., 56., ["H", "M", "L"][zone], [10., 15.], false, WHITE);
-                    self.rect([at + 15., 53., 27., 7.], [104, 39, 23, 255]);
-                    self.rect(
-                        [at + 15., 53., 27. * f32::from(n) / f32::from(crate::player::ARMOR), 7.],
-                        if n <= 42 { [255, 120, 67, 255] } else { color },
-                    );
-                }
-            }
-            let mut label = String::new();
-            if let Some((side, response, damage, _)) = f.feedback
-                && side == i
-            {
-                label = match response {
-                    Response::Blocked if f.mode == Mode::Practice => "BLOCK".into(),
-                    Response::Counter => "COUNTER".into(),
-                    Response::Throw => "THROW".into(),
-                    Response::Broken => "GUARD BREAK".into(),
-                    _ => String::new(),
-                };
-                if f.mode == Mode::Practice && damage > 0 {
-                    label = format!("{label}  {damage} DMG");
-                }
-            }
-            if p.combo > 1 {
-                label = format!("{} HIT  {label}", p.combo);
-            }
-            if p.fracture > 0 {
-                label = "ARMOR BREAK".into();
-            }
-            if matches!(p.ledge, Some(Ledge::Grab | Ledge::Hang)) {
-                label = "TAP BUTTONS TO CLIMB".into();
-            }
-            if !label.is_empty() {
-                let text = label.trim();
-                let w = text.len() as f32 * 11. + 23.;
-                self.ribbon([if left { edge - 5. } else { edge - w + 5. }, 85., w, 29.], dir * 5., NAVY);
-                self.text(edge, 99., 17., text, color, align);
-            }
-        }
-        let row = if many { 90. } else { 42. };
-        self.rect([441., row - 20., 78., 41.], [4, 8, 19, 245]);
-        let time = if f.mode == Mode::Practice || f.limit == 0 {
-            "--".to_owned()
+        if many {
+            self.rect([441., 70., 78., 41.], [4, 8, 19, 245]);
+            self.letters(480., 90., &timer(f), [33., 33.], true, WHITE);
         } else {
-            format!("{:02}", f.time.div_ceil(60))
-        };
-        self.letters(480., row, &time, [33., 33.], true, if f.time != 0 && f.time <= 600 { GOLD } else { WHITE });
+            self.bars(g, f);
+        }
         self.y = margin;
         if f.paused {
-            self.rect(self.screen(), [3, 6, 15, 165]);
             if f.guide {
+                self.rect(self.screen(), [3, 6, 15, 165]);
                 self.guide(f, g.options.classic);
                 return;
             }
-            self.center(144., 30., "PAUSED", WHITE);
-            self.choices(325., 190., &["RESUME", "SELECT FIGHTER", "TITLE"], g.pause_choice);
-            self.center(366., 16., "START / Enter   Confirm", WHITE);
-            self.center(391., 16., "1 / U   Move list     3 / J   Restart", WHITE);
+            self.pause(g.pause_items(), g.pause_choice, f.rest % 64 < 32);
+            self.small(pic::PLAIN, 212., 220., "1:MOVE LIST", 8., FULL_TINT);
             if f.mode == Mode::Practice {
-                self.center(
-                    418.,
-                    17.,
-                    format!("2 / I   Training dummy    < {} >", ["STAND", "GUARD", "LOW GUARD"][f.dummy]),
-                    CYAN,
-                );
+                let dummy = ["STAND", "GUARD", "LOW GUARD"][f.dummy];
+                self.small(pic::PLAIN, 212., 208., &format!("2:DUMMY {dummy}"), 8., FULL_TINT);
             }
             return;
         }
         match f.phase {
-            Phase::Ready(t) => {
-                let row = if t <= 22 { 2. } else { 1. };
-                let scale = if t <= 22 { 1. + 0.18 * f32::from(t) / 22. } else { 1. };
-                self.sprite(
-                    7,
-                    [0., row * 64., 256., 64.],
-                    [480. - 204. * scale, 250. - 54. * scale, 408. * scale, 108. * scale],
-                    [255; 4],
-                );
+            Phase::Ready(t) if t > fight::SET => self.rect(self.screen(), [0, 0, 0, 255]),
+            Phase::Ready(t) if t > fight::SET - 54 => {
+                self.piece(pic::SET, [0., 64., 256., 64.], [128., 80., 256., 64.], FULL_TINT);
             }
+            Phase::Ready(t) if t <= fight::GO => {
+                let size = (f32::from(fight::GO + 1 - t) / 21.).min(1.);
+                let at = [256. - 128. * size, 112. - 32. * size, 256. * size, 64. * size];
+                self.piece(pic::SET, [0., 128., 256., 64.], at, FULL_TINT);
+            }
+            Phase::Ready(_) => {}
             Phase::Result(n) => {
                 let (page, row) = if f.winner().is_none() {
-                    (8, 0.)
-                } else if n >= 45 {
-                    (9, 2.)
+                    (pic::DRAW, 0.)
                 } else if f.ring_out {
-                    (9, 0.)
+                    (pic::RED, 0.)
                 } else if f.time == 0 && f.limit != 0 {
-                    (9, 1.)
+                    (pic::RED, 64.)
                 } else {
-                    (8, 3.)
+                    (pic::KO, 192.)
                 };
-                self.sprite(page, [0., 64. * row, 256., 64.], [264., 187., 432., 108.], [255; 4]);
+                if n < 138 {
+                    let slide = (1. - f32::from(n) / 12.).max(0.) * 384.;
+                    self.piece(page, [0., row, 256., 64.], [128. + slide, 80., 256., 64.], FULL_TINT);
+                    if let Some(time) = f.record {
+                        let font = [pic::WIDE, pic::WIDE_GOLD, pic::WIDE_RED, pic::WIDE_GREEN][usize::from(n / 20 % 4)];
+                        self.big(font, 160., 160., "NEW RECORD!!", FULL_TINT);
+                        self.big(pic::WIDE_GOLD, 216., 178., &seconds(time), FULL_TINT);
+                    }
+                }
+                if (fight::WINNER..fight::OVER).contains(&n) && f.winner().is_some() {
+                    self.piece(pic::WINNER, [0., 128., 256., 64.], [128., 160., 256., 64.], FULL_TINT);
+                }
+                if g.asks() {
+                    self.menu(g.over_items(), g.pause_choice);
+                }
                 if n >= 45
+                    && many
                     && let Some(winner) = f.winner()
                 {
                     let name = if f.teams {
@@ -499,15 +574,11 @@ impl Canvas {
                     };
                     self.letters(480., 324., &name, [26., 28.], true, WHITE);
                 }
-                if f.finished() && n >= 45 && f.mode != Mode::Demo {
-                    self.footer(if f.mode == Mode::Arcade && f.wins[0] == f.goal {
-                        "START / Enter   Advance       2 / I   Replay"
-                    } else if f.mode == Mode::Party && g.party.online() {
+                if f.finished() && n >= 45 && many {
+                    self.footer(if g.party.online() {
                         "START / Enter   Select fighters\nSELECT / Esc twice   Leave the room"
-                    } else if f.mode == Mode::Party {
-                        "START / Enter   Select fighters\n2 / I   Replay       SELECT / Esc   Back"
                     } else {
-                        "START / Enter   Rematch\n2 / I   Replay       SELECT / Esc   Title"
+                        "START / Enter   Select fighters\n2 / I   Replay       SELECT / Esc   Back"
                     });
                 }
             }
@@ -527,7 +598,12 @@ impl Canvas {
             Mode::Party if g.party.stalled > 30 => "Waiting for the others".into(),
             Mode::Party | Mode::Versus => return,
             Mode::Solo => return,
-            Mode::Demo => "DEMO    START to play".into(),
+            Mode::Demo => {
+                if g.blink() {
+                    self.big(pic::WIDE, 160., 112., "PRESS BUTTON", FULL_TINT);
+                }
+                return;
+            }
         };
         if !(matches!(f.phase,Phase::Result(n) if n>=45) && f.finished() && !matches!(f.mode, Mode::Demo | Mode::Party))
         {
@@ -537,6 +613,73 @@ impl Canvas {
         }
     }
 
+    /// The state of two, as on the disc.
+    fn bars(&mut self, g: &Divide, f: &Fight) {
+        const EDGE: Color = [170, 178, 206, 255];
+        const EMPTY: Color = [4, 18, 52, 255];
+        for (i, p) in f.players.iter().enumerate() {
+            let left = i == 0;
+            // The same on both sides, as in a mirror.
+            let at = |x: f32, w: f32| if left { x } else { 512. - x - w };
+            self.piece(pic::UNITS + i as u32, [0., 0., 256., 256.], [at(8., 48.), 22., 48., 32.], FULL_TINT);
+            self.emblem(p.fighter, at(32., 0.), 69., 255);
+            let life = 170. * p.trailing_hp.clamp(0, FULL) as f32 / FULL as f32;
+            let poise = 98. * p.balance.clamp(0, FULL) as f32 / FULL as f32;
+            for ([x, y, w, h], full, color) in
+                [([59., 23., 172., 10.], life, [222, 186, 84]), ([131., 34., 100., 7.], poise, [92, 196, 168])]
+            {
+                self.fill([at(x, w), y, w, h], EDGE);
+                self.fill([at(x + 1., w - 2.), y + 1., w - 2., h - 2.], EMPTY);
+                let lines = h as usize - 2;
+                for line in 0..lines {
+                    // Light in the middle.
+                    let t = (line as f32 + 0.5) / lines as f32 * 2. - 1.;
+                    let light = 1.12 - 0.42 * t * t;
+                    let [r, g, b] = color.map(|c: u8| (f32::from(c) * light).min(255.) as u8);
+                    self.fill([at(x + w - 1. - full, full), y + 1. + line as f32, full, 1.], [r, g, b, 255]);
+                }
+            }
+            if f.mode != Mode::Practice {
+                let text = format!("{:08}", f.score[i]);
+                let zeros = text.len() - f.score[i].checked_ilog10().map_or(0, |n| n as usize + 1).min(8);
+                let x = at(63., 64.);
+                self.small(pic::PLAIN, x, 35., &text[..zeros], 8., [255, 255, 255, 80]);
+                self.small(pic::PLAIN, x + 8. * zeros as f32, 35., &text[zeros..], 8., FULL_TINT);
+                for k in 0..f.goal {
+                    let src = if k < f.wins[i] { 8. } else { 0. };
+                    self.piece(
+                        pic::BLUE,
+                        [src, 8., 8., 8.],
+                        [at(208. - 9. * f32::from(k), 8.), 42., 8., 8.],
+                        FULL_TINT,
+                    );
+                }
+            }
+            if f.mode == Mode::Practice
+                && let Some((side, response, damage, _)) = f.feedback
+                && side == i
+            {
+                let name = match response {
+                    Response::Blocked => "BLOCK",
+                    Response::Counter => "COUNTER",
+                    Response::Throw => "THROW",
+                    Response::Broken => "GUARD BREAK",
+                    _ => "HIT",
+                };
+                let text = format!("{name} {damage}");
+                self.small(pic::GOLD, at(63., 8. * text.len() as f32), 46., &text, 8., FULL_TINT);
+            }
+        }
+        self.fill([236., 23., 40., 18.], EDGE);
+        self.fill([237., 24., 38., 16.], EMPTY);
+        self.big(pic::WIDE, 240., 24., &timer(f), FULL_TINT);
+        if f.mode == Mode::Arcade && g.blink() && !f.paused && !g.asks() {
+            self.piece(pic::PLAIN, [0., 120., 152., 8.], [296., 14., 152., 8.], FULL_TINT);
+        }
+        if f.mode != Mode::Practice {
+            self.small(pic::GOLD, 432., 216., &long(f.clock), 8., FULL_TINT);
+        }
+    }
     /// The state of three or four, side by side.
     fn panels(&mut self, party: &Party, f: &Fight) {
         let n = f.players.len();
@@ -703,54 +846,6 @@ impl Canvas {
             "Left / Right   Fighter      Up / Down   Color{others}\nSTART / 3 / 4   Ready      1   Cancel      SELECT / Esc   Back"
         ));
     }
-
-    /// A shot in flight: a glow, as the disc's own sprites for them are not converted.
-    fn shot(&mut self, scene: &Scene, place: Vec3, [w, h]: [f32; 2]) {
-        let eye = Vec3::from(scene.eye);
-        let forward = (Vec3::from(scene.target) - eye).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let spot = place - eye;
-        let k = 0.5 * h / (spot.dot(forward).max(0.1) * (scene.fov * 0.5).tan());
-        let c = Vec2::new(w, h) * 0.5 + Vec2::new(spot.dot(right), -spot.dot(right.cross(forward))) * k;
-        for (r, color) in [(0.30, [70, 150, 255, 90]), (0.20, [130, 215, 255, 170]), (0.10, [255; 4])] {
-            let corner = |i: u8| (c + Vec2::from_angle(f32::from(i) * std::f32::consts::TAU / 16.) * r * k).to_array();
-            self.list.push(Draw::Polygon { corners: (0..16).map(corner).collect(), color });
-        }
-    }
-
-    fn impact(&mut self, scene: &Scene, hit: crate::fight::Impact, [w, h]: [f32; 2]) {
-        let eye = Vec3::from(scene.eye);
-        let forward = (Vec3::from(scene.target) - eye).normalize();
-        let right = forward.cross(Vec3::Y).normalize();
-        let spot = hit.point - eye;
-        let k = 0.5 * h / (spot.dot(forward) * (scene.fov * 0.5).tan());
-        let c = Vec2::new(w, h) * 0.5 + Vec2::new(spot.dot(right), -spot.dot(right.cross(forward))) * k;
-        let a = hit.age as f32;
-        let power = if hit.heavy { 1.65 } else { 1. };
-        let fade = 255 - hit.age * 17;
-        if hit.age < 9 {
-            let r = (7. + a * 4.) * power * self.scale;
-            let shade = if hit.blocked { [98, 221, 255, fade] } else { [255, 217, 130, fade] };
-            for i in 0..20 {
-                let ends =
-                    [i, i + 1].map(|j| (c + Vec2::from_angle(j as f32 * std::f32::consts::TAU / 20.) * r).to_array());
-                self.list.push(Draw::Line { ends, width: (3.2 - a * 0.28) * self.scale, color: shade });
-            }
-        }
-        for i in 0..if hit.heavy { 23 } else { 14 } {
-            let d = Vec2::from_angle(i as f32 * 2.4) * (1. + (i % 3) as f32 * 0.44) * self.scale * power;
-            let ends = [c + d * (a * 2.3), c + d * (a * 1.5 + 14.)].map(|v| v.to_array());
-            let mut color = if i % 2 == 0 {
-                WHITE
-            } else if hit.blocked {
-                CYAN
-            } else {
-                GOLD
-            };
-            color[3] = fade;
-            self.list.push(Draw::Line { ends, width: 2.8 * self.scale, color });
-        }
-    }
 }
 
 /// Where on the screen a place is.
@@ -790,26 +885,38 @@ fn height(rules: &Rules, id: u16) -> String {
     names.map(|(n, _)| n).collect::<Vec<_>>().join("/")
 }
 
-pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>) -> Vec<Draw> {
+/// The time left.
+fn timer(f: &Fight) -> String {
+    if f.mode == Mode::Practice || f.limit == 0 { "--".into() } else { format!("{:02}", f.time.div_ceil(60)) }
+}
+/// Ticks as seconds and their hundredths.
+fn seconds(ticks: u32) -> String {
+    format!("{:02}\"{:02}", ticks / 60, ticks % 60 * 100 / 60)
+}
+fn clock(ticks: u32) -> String {
+    format!("{}'{}", ticks / 3600, seconds(ticks % 3600))
+}
+fn long(ticks: u32) -> String {
+    format!("{:0>8}", clock(ticks))
+}
+
+pub fn draw(g: &Divide, [w, h]: [f32; 2], slot: u16, camera: Option<&Scene>, wire: &[[Vec2; 2]]) -> Vec<Draw> {
     let scale = (w / 960.).min(h / 540.).max(0.01);
-    let mut s = Canvas { scale, x: (w - 960. * scale) * 0.5, y: (h - 540. * scale) * 0.5, list: vec![] };
+    let tall = h.min(w * 0.75).max(1.);
+    let dot = [tall * 4. / 3. / 512., tall / 240.];
+    let corner = [(w - tall * 4. / 3.) * 0.5, (h - tall) * 0.5];
+    let (x, y) = ((w - 960. * scale) * 0.5, (h - 540. * scale) * 0.5);
+    let mut s = Canvas { scale, x, y, corner, dot, list: vec![] };
     match g.page {
-        Page::Title | Page::Mode | Page::Options => s.title(g),
+        Page::Title => s.title(g),
+        Page::Options => s.options(g),
         Page::Duel => s.select(g, 0),
         Page::Party => s.party(g),
-        Page::Briefing => s.briefing(g),
+        Page::Briefing => s.map(g, wire),
         Page::Select(i) => s.select(g, i),
         Page::Battle => {
             if let Some(f) = &g.game {
                 let shown = f.displayed();
-                for shot in shown.shots.iter().flatten() {
-                    if let Some(c) = camera {
-                        s.shot(c, shot.place, [w, h]);
-                    }
-                }
-                if let (Some(c), Some(hit)) = (camera, shown.impact) {
-                    s.impact(c, hit, [w, h]);
-                }
                 if let Some(c) = camera.filter(|_| shown.players.len() > 2) {
                     s.tags(c, &g.party, f, &shown, [w, h]);
                 }
