@@ -3,6 +3,8 @@
 use anyhow::{Context, Result, ensure};
 use std::{cell::RefCell, sync::Arc};
 
+/// The longest leap to the opponent, in units.
+pub const HOMING: f32 = 3000.;
 pub const UNIT: f32 = 1. / 256.;
 /// The bits of a pad as the disc's commands name them.
 pub mod pad {
@@ -139,6 +141,8 @@ impl Move {
     pub fn throws(&self) -> bool { self.flags() & 0x8000 != 0 }
     pub fn shoots(&self) -> bool { self.flags() & 0x4000 != 0 }
     pub fn attacks(&self) -> bool { self.class() & 0x8000 != 0 || self.throws() || self.shoots() }
+    /// A leap that lands on the opponent, from as far as `HOMING`.
+    pub fn homes(&self) -> bool { self.kind() & 8 != 0 }
     /// Whether it may cut `other` short.
     pub fn cancels(&self, other: u16) -> bool { self.cancels.contains(&(other as i16)) }
 }
@@ -163,6 +167,9 @@ impl Clip {
 #[derive(Clone, Copy)]
 pub struct Strike {
     pub reach: f32,
+    /// How far ahead it takes the fighter, besides a leap to the opponent.
+    pub carry: f32,
+    pub homes: bool,
     pub start: u16,
     /// High, mid, low, and on the ground.
     pub levels: [bool; 4],
@@ -327,20 +334,33 @@ impl Rules {
     fn measure(&self, id: u16) -> Option<Strike> {
         let first = self.get(id)?;
         if first.throws() {
-            return Some(Strike { reach: first.range().into(), start: 0, levels: [false; 4], damage: first.life() });
+            return Some(Strike {
+                reach: first.range().into(),
+                carry: 0.,
+                homes: false,
+                start: 0,
+                levels: [false; 4],
+                damage: first.life(),
+            });
         }
         if first.class() & 0x8000 == 0 {
             return None;
         }
-        let mut out = Strike { reach: 0., start: 0, levels: [false; 4], damage: 0 };
-        let (mut gone, mut before) = (0., 0);
+        let mut out = Strike { reach: 0., carry: 0., homes: false, start: 0, levels: [false; 4], damage: 0 };
+        let (mut gone, mut before, mut speed) = (0., 0, 0.);
         for m in self.parts(id) {
             let clip = self.clip(m)?;
             // A leap ends on the ground, whatever its motion.
             let air = 2. * f32::from(m.lift()) / (f32::from(m.gravity()) * crate::player::GRAVITY).max(0.1);
+            out.homes |= m.homes();
+            // (as `Ring::travel` goes)
+            let back = if m.kind() & 0x2000 != 0 { -1. } else { 1. };
+            if m.lift() >= 0 {
+                speed = f32::from(m.speed()) / 16.;
+            }
             let ticks = if m.end() == 1 { clip.ticks.min(air as u16 + 1) } else { clip.ticks };
             for tick in 0..ticks {
-                gone += clip.root(tick).map_or(f32::from(m.speed()) / 16., |[_, z]| z);
+                gone += if m.homes() { 0. } else { clip.root(tick).map_or(speed, |[_, z]| z * back) };
                 for ((state, [_, _, z]), &r) in self.volumes(clip, tick).zip(&self.radii) {
                     if state < 0 {
                         continue;
@@ -354,6 +374,10 @@ impl Rules {
                 }
             }
             before += ticks;
+        }
+        out.carry = gone;
+        if out.homes {
+            out.reach = HOMING;
         }
         (out.reach > 0.).then_some(out)
     }

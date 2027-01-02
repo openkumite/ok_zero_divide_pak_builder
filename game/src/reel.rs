@@ -122,7 +122,7 @@ impl Shelf {
     const FILE: &str = "replays.json";
     pub fn load() -> Self {
         let reels: Option<Vec<Reel>> = sdk::saved(Self::FILE).and_then(|data| serde_json::from_slice(&data).ok());
-        let reels: Vec<_> = reels.unwrap_or_default().into_iter().filter(Reel::sound).collect();
+        let reels: Vec<_> = reels.unwrap_or_default().into_iter().filter(Reel::sound).take(MOST).collect();
         Self { marks: vec![false; reels.len()], reels, ..Self::default() }
     }
     fn save(&self) {

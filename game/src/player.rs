@@ -1,6 +1,6 @@
 //! One fighter: the disc's moves played 30 times a second. ZERO.EXE's own steps are followed in their order
 //! (0x80048c28, 0x8004b60c), with the numbers of `rules`.
-use crate::rules::{Rules, UNIT, pad};
+use crate::rules::{HOMING, Rules, UNIT, pad};
 use glam::Vec2;
 
 /// The most fighters in a match.
@@ -263,12 +263,11 @@ impl Ring<'_> {
             }
             p.drift = m.heading();
         }
-        if m.kind() & 8 != 0 {
-            // A leap that lands on the opponent.
+        if m.homes() {
             let landing = rules.get(m.after()).and_then(|m| rules.clip(m)).map_or(0, |c| c.turn / 5).min(4);
             let ticks = 2. * (p.lift / p.gravity.max(0.01)).floor() + f32::from(landing);
             p.push = p.toward;
-            p.speed = if ticks > 0. { gap.min(3000.) / ticks } else { 0. };
+            p.speed = if ticks > 0. { gap.min(HOMING) / ticks } else { 0. };
         }
         let class = m.class();
         let taken = if class & 0x8001 == 0 { m.id() } else { -1 };
@@ -549,7 +548,7 @@ impl Ring<'_> {
         let Some(m) = rules.get(p.id) else { return };
         let (flags, kind) = (m.flags(), m.kind());
         let ahead = facing(p.heading);
-        let step = if kind & 8 != 0 {
+        let step = if m.homes() {
             facing(p.push) * p.speed
         } else if let Some([side, forward]) = rules.clip(m).and_then(|c| c.root(p.tick)) {
             if kind & 0x1000 != 0 {

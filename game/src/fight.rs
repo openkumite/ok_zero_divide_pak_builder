@@ -534,7 +534,11 @@ impl Fight {
         self.players.iter().enumerate().map(live).collect()
     }
     fn ring(&mut self) -> Ring<'_> {
-        let live = self.live();
+        let mut live = self.live();
+        // Who still falls after the one they knocked out does not get up in the air.
+        for (live, p) in live.iter_mut().zip(&self.players) {
+            *live &= p.sunk == 0. || p.sunk == self.ground;
+        }
         Ring {
             players: &mut self.players,
             edge: self.edge,

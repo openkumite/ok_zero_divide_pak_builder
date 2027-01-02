@@ -1,3 +1,4 @@
+mod gameplay;
 use super::*;
 use crate::fight::{CLOCK, GRAB, GUARD, KICK, PROUD, PUNCH, Phase, Response};
 use crate::player::{ARMOR, EDGE, FULL, Ledge, PARTS, Player, Reaction};
@@ -7,6 +8,10 @@ use glam::Vec3;
 use sdk::Call;
 use std::{fs::File, io::BufReader};
 
+thread_local! {
+    /// What the game has saved.
+    static SAVES: std::cell::RefCell<std::collections::HashMap<String, Vec<u8>>> = Default::default();
+}
 /// Answers the game's calls from the built pak; the fighting rules are in it, so without one there is nothing to test.
 fn pak() -> Result<bool> {
     let Some(path) = std::env::var_os("OK_ZD_PAK") else { return Ok(false) };
@@ -34,6 +39,11 @@ fn pak() -> Result<bool> {
         // No page reads fingers: hiding the on-screen pad would leave a touch screen without controls.
         Call::TouchMenu(on) => {
             assert!(!on);
+            Some(vec![])
+        }
+        Call::SaveRead(name) => SAVES.with_borrow(|s| s.get(name).cloned()),
+        Call::SaveWrite { name, data } => {
+            SAVES.with_borrow_mut(|s| s.insert(name.into(), data.into()));
             Some(vec![])
         }
         Call::Exit(e) | Call::Log(e) => panic!("{e}"),

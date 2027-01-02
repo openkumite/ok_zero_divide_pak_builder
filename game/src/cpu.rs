@@ -1,8 +1,8 @@
 //! The computer plays with the disc's own commands: it picks one the fighter can do now and enters it on the pad, so it
 //! has no move a player lacks. How it chooses is this game's; the disc's own opponent is not read.
 use crate::{
-    player::{Ledge, Ring},
-    rules::pad::*,
+    player::{Ledge, Ring, facing},
+    rules::{HOMING, UNIT, pad::*},
 };
 
 #[derive(Clone, Default)]
@@ -122,16 +122,22 @@ impl Cpu {
     fn choose(&mut self, i: usize, ring: &Ring, gap: f32, seed: &mut u32) -> bool {
         let me = &ring.players[i];
         let rules = ring.rules[i];
+        // (a string goes on from where its last blow ends)
+        let under_way = rules.strike(me.id).map_or(0., |s| s.carry);
         let mut found = Vec::new();
         for c in &rules.commands {
             // A command does the first of its moves that is allowed.
             let to = c.pairs.iter().find(|p| p[0] == me.id && ring.allows(i, p[1])).map(|p| p[1]);
             let Some(m) = to.and_then(|to| rules.get(to)) else { continue };
-            let reach = match to.and_then(|to| rules.strike(to)) {
-                _ if m.shoots() => 4000.,
-                Some(s) => s.reach,
+            let (reach, carry) = match to.and_then(|to| rules.strike(to)) {
+                _ if m.shoots() => (4000., 0.),
+                Some(s) => (s.reach, s.carry + if s.homes { gap.min(HOMING) } else { 0. }),
                 None => continue,
             };
+            // Never over the edge: who hangs on, lies there or steps aside does not stop it.
+            if (me.pos + facing(me.heading) * (under_way + carry) * UNIT).abs().max_element() > ring.edge - 0.6 {
+                continue;
+            }
             if m.attacks() && gap < reach + 240. {
                 // Mostly the plain ones: every step on the pad takes time.
                 let inputs = c.inputs();
